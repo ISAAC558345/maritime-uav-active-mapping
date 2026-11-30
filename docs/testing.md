@@ -16,6 +16,8 @@ git diff --check
 
 The verification for this physical-model commit used `.venv\Scripts\python` on Python 3.13.5. `pytest -q` reported `54 passed`. `run_motion_check.py` printed the two-step motion snapshot. `run_physical_check.py` was run twice with scenario `physical_debug`, seed 0, and the same actions; the two standard outputs matched. Generated text stays in `outputs/` and is gitignored. No GitHub Actions result is recorded here.
 
+The reset and numeric-validation fix was checked with the same interpreter. `pytest -q` reported `57 passed`. The motion script still printed the two-step snapshot. The physical script was run twice and the two standard outputs matched at 6112 bytes. `git diff --check` reported only the existing CRLF normalization warnings.
+
 ## Covered motion behavior
 
 - Five moves, four boundaries, and configured blocked cells.

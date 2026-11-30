@@ -334,9 +334,15 @@ def _link_class(links: dict[str, Any], name: str) -> LinkClassParameters:
 
 def _survivor(document: dict[str, Any]) -> float | None:
     risk = _mapping(document, "physics.risk")
-    mission = risk.get("mission_risk_limit")
-    if isinstance(mission, bool) or not isinstance(mission, (int, float)):
-        raise PhysicalConfigError("physics.risk.mission_risk_limit must be 0.01")
+    if "mission_risk_limit" not in risk:
+        raise PhysicalConfigError("missing physics.risk.mission_risk_limit")
+    mission = risk["mission_risk_limit"]
+    if (
+        isinstance(mission, bool)
+        or not isinstance(mission, (int, float))
+        or not math.isfinite(float(mission))
+    ):
+        raise PhysicalConfigError("physics.risk.mission_risk_limit must be a finite real number")
     if abs(float(mission) - CONFIRMED_MISSION_RISK_LIMIT) > 1e-12:
         raise PhysicalConfigError(
             "physics.risk.mission_risk_limit cannot change the confirmed 0.01 limit"
