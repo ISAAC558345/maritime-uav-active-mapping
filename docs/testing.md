@@ -1,16 +1,20 @@
 # Testing
 
-`tests/test_grid_motion.py` checks the implemented motion behavior. Map aging, packet ownership, observation deduplication, search isolation, and risk termination are not covered, because those behaviors are not implemented.
+`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. Map aging, packet ownership, observation deduplication, search isolation, and risk termination are not covered, because those behaviors are not implemented.
 
 ## Run
 
 From the repository root, with the development extra installed:
 
 ```text
-pytest
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python scripts/run_motion_check.py
+python scripts/run_physical_check.py
+git diff --check
 ```
 
-The verification run used `.venv\Scripts\python -m pytest` on Python 3.13. Generated output stays in `outputs/` and is gitignored.
+The verification for this physical-model commit used `.venv\Scripts\python` on Python 3.13.5. `pytest -q` reported `54 passed`. `run_motion_check.py` printed the two-step motion snapshot. `run_physical_check.py` was run twice with scenario `physical_debug`, seed 0, and the same actions; the two standard outputs matched. Generated text stays in `outputs/` and is gitignored. No GitHub Actions result is recorded here.
 
 ## Covered motion behavior
 
@@ -20,15 +24,19 @@ The verification run used `.venv\Scripts\python -m pytest` on Python 3.13. Gener
 - Duplicate, missing, unknown, and wrong-count vehicle actions.
 - Malformed move, sense, id, container, and upload values return stable reasons instead of a type error. `SenseRequest.NONE` is accepted. A named sense enum is `unsupported_sense`.
 - Joint-action entry order does not change the committed cells. A rejected action leaves the episode unchanged, and the next legal action matches a control environment.
-- Same target, cell swap, and entering a cell where the other vehicle stays.
-- A simultaneous move and a follow into a cell the other vehicle leaves.
-- Rejection leaves step, positions, battery, and the motion trace unchanged.
-- `reset` restores the snapshot. Same seed and action sequence repeat. Separate environments do not share positions.
-- A returned view keeps its positions after a later step.
-- The motion-step budget sets `truncated`, then another `step` requires `reset`. Reaching the shore cell does not terminate the mission.
-- Sensing, pilot, task, and upload requests are rejected.
-- The decision view has empty wind, buoy, and link layers, and mission risk stays `not_assessed`.
+
+## Covered physical behavior
+
+- Cell centres, east and north signs, half-open continuous-to-cell mapping, and the 10 s move or stay phase.
+- A 2 s sense and 3 s communicate reservation makes one step 15 s and places link diagnostics at 12 s. Zero phases and a duration that is not divisible by the maximum substep are covered.
+- Squared-exponential value `exp(-1/2)`, OU coefficient `exp(-1)`, covariance factorization, zero-variance wind, a fixed innovation, and a nonzero-variance time change.
+- Buoy compression for radius 5 m and latent `(3, 4)` m, the zero-radius and zero-sigma cases, the offset bound, and identity after a cell crossing.
+- Relative airspeed for tailwind, headwind, crosswind, and hover. Rotor power at 0 and 10 m/s against the stated hand values. Move, hover, and cumulative joules, including a headwind case checked with an independent closed form.
+- Airspeed equal to the cap, airspeed above the cap, and a breach that appears only in the reserved hover. The failed trial leaves the committed snapshot unchanged, and a later legal action matches a control run.
+- Free-space loss at 100 m and 200 m, the 6 dB doubling, thermal noise, zero distance, directed link identity, anchor pointing, and three-dimensional distance.
+- Same seed, reset, different seeds, action order, diagnostic reads, illegal actions, and buoy-stream changes that do not move the wind stream.
+- Decision views hide wind, buoy offset, residuals, diagnostics, and generators. Reward is 0, belief layers are empty, mission risk is `not_assessed`, and the step budget uses `truncated`.
 
 ## Later behavior
 
-Ownership, delivery credit, observation identity, map aging, branch isolation, and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for an unset physical parameter.
+Ownership, delivery credit, observation identity, map aging, branch isolation, and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for a null research parameter in `configs/base.yaml`.

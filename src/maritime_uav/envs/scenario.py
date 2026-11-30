@@ -114,6 +114,14 @@ def load_motion_scenario(path: str | Path) -> MotionScenario:
         raise MotionConfigError(f"invalid YAML in {source.name}") from exc
     if not isinstance(raw, dict):
         raise MotionConfigError("motion scenario root must be a mapping")
+    if raw.get("mode") == "physical":
+        raise MotionConfigError("use load_physical_scenario for mode physical")
+    return build_motion_scenario(raw)
+
+
+def build_motion_scenario(raw: dict[str, Any]) -> MotionScenario:
+    """Build a motion scenario from one already loaded document."""
+
     scenario = raw.get("scenario")
     if not isinstance(scenario, dict):
         raise MotionConfigError("scenario must be a mapping")

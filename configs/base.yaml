@@ -3,8 +3,9 @@ schema_version: 1
 project:
   name: maritime-uav-active-mapping
   package: maritime_uav
-  status: grid_motion
+  status: physical_model
   grid_motion_implemented: true
+  physical_model_implemented: true
   later_stages_implemented: false
 
 # Settings fixed for the first version. Do not treat debug_suggestions or
@@ -84,9 +85,11 @@ undetermined:
 config_composition:
   loader_implemented: false
   motion_scenario_loader: load_motion_scenario
+  physical_scenario_loader: load_physical_scenario
+  physical_debug_scenario: configs/scenarios/physical_debug.yaml
   order:
     - configs/base.yaml
     - configs/scenarios/<scenario>.yaml
     - configs/models/<model>.yaml
     - configs/planners/<planner>.yaml
-  override: "A later file replaces the same key. No loader is implemented in this round."
+  override: "A later file would replace the same key. Single-file motion and physical loaders exist. The multi-file merge is not implemented, and the null research parameters above are not filled by the physical debug scenario."

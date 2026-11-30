@@ -46,7 +46,13 @@ Step 1 counts integer motion steps. Both vehicles commit from the same previous 
 
 The motion-step budget truncates the episode. Truncation is not mission termination, flight failure, or a successful delivery. Reaching the shore cell does not land the vehicle or end the task. The motion snapshot places two vehicles on different cells after a notional takeoff; it is not a second base.
 
-No radar, wind, pilot, packet, or link record is produced. Belief layers stay empty. The battery field keeps `battery_placeholder` and is not a physical charge. Mission risk keeps the confirmed 0.01 limit with status `not_assessed`.
+No radar, wind, pilot, packet, or link observation is produced. Belief layers stay empty. The battery field keeps `battery_placeholder` and is not a physical charge. Mission risk keeps the confirmed 0.01 limit with status `not_assessed`.
+
+## Physical stage
+
+Step 2 keeps those motion rules and adds the model in [physics.md](physics.md). A physical step still returns reward 0, empty observations, and `terminated=False` on success. `truncated` is only the shared debug step budget. Hidden wind, buoy offsets, residuals, joules, and random streams stay in the simulator. `DecisionView.time_s` is the public physical clock. Grid motion leaves that field `None`.
+
+The survivor threshold remains unset in the debug file, with status `not_configured`. If a scenario sets it, the stored value is still `not_assessed`. Estimating failure probability is later work. The 0.01 mission limit cannot be replaced from a physical scenario file.
 
 ## Decision time
 

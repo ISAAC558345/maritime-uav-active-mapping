@@ -395,12 +395,15 @@ class DecisionView:
 
     A view is time-aligned when ``belief.step``, ``resources.step``, and
     ``risk.step`` are equal. It is not a sample of the hidden world.
+    ``time_s`` is seconds since reset in physical mode and ``None`` in the
+    grid-motion mode.
     """
 
     information_class: ClassVar[str] = "decision_visible"
     belief: BeliefState
     resources: TaskResourceState
     risk: RiskBudget
+    time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

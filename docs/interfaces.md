@@ -65,9 +65,11 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 
 | Method | Input | Output | Time and access |
 | --- | --- | --- | --- |
-| `MaritimeEnvironment.reset` | Optional episode seed. | `DecisionView`. | Seed initializes only the private simulator generator. The view starts at the initial step. |
-| `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Commits one simultaneous move. Motion reward is 0. `truncated` marks the motion-step budget. Illegal actions raise `IllegalActionError` and do not advance time. |
-| `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Checks the action container and entry types before hashing or reading enum values. Malformed entries return stable reasons. Geometry then reports bounds, blocked cells, and joint conflicts. Nothing is stepped. This is not a flight-safety check. |
+| `MaritimeEnvironment.reset` | Optional episode seed. | `DecisionView`. | `None` uses the scenario seed. Grid motion seeds one private generator. Physical mode also rebuilds the named wind, buoy, and residual streams. The view starts at step 0. |
+| `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Commits one simultaneous move when the action is legal. Reward is 0. `truncated` marks the debug step budget. Illegal actions raise `IllegalActionError` and do not advance time. |
+| `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Checks the action container and entry types before hashing or reading enum values. Malformed entries return stable reasons. Geometry then reports bounds, blocked cells, and joint conflicts. Nothing is stepped. Physical mode uses this same check. It is not a flight-safety check and it does not see the wind. |
+| `PhysicalMaritimeEnv.step` | `JointAction`. | `EnvironmentStep`. | After geometry succeeds, a copy of the physical state is advanced through move, sense, and communicate. An airspeed breach raises `PhysicalEnvelopeError` and commits nothing. A refused distance or numeric state raises `PhysicalStateError` and also commits nothing. A success adds one decision step and `T_m + T_s + T_c` seconds. |
+| `PhysicalMaritimeEnv.propulsion_report` and `link_report` | None. | Ledger and link copies. | Read the last committed diagnostics. They do not advance time and are not part of `DecisionView`. |
 | `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
 | `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
 | `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |
@@ -116,6 +118,8 @@ Model roles:
 | `world_model.type: explicit_physics_and_statistics` | `ExplicitGenerativeModel` |
 | `mutates_live_environment: false` | Search isolation rule |
 
-`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. The motion environment reports mission risk as `not_assessed` even though the 0.01 limit is retained. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`. `configs/scenarios/small_grid.yaml` is the non-executable route illustration. `configs/scenarios/motion_debug.yaml` is the runnable post-takeoff motion snapshot.
+`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. Both live environments report mission risk as `not_assessed` even though the 0.01 limit is retained. A physical scenario may store an explicit survivor threshold; its status is then `not_assessed` rather than a computed risk. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`. `configs/scenarios/small_grid.yaml` is the non-executable route illustration. `configs/scenarios/motion_debug.yaml` is the runnable motion snapshot. `configs/scenarios/physical_debug.yaml` is the runnable physical snapshot and does not fill the null research parameters.
+
+`DecisionView.time_s` is seconds since reset for `PhysicalMaritimeEnv` and `None` for `GridMaritimeEnv`. The view's belief layers stay empty in both modes. Propulsion joules and link diagnostics are runner reads, not planner inputs.
 
 Unset physical and algorithm numbers stay `null` in the YAML templates. They are not given hidden defaults in Python.

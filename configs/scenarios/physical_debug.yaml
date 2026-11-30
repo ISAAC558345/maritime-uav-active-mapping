@@ -1,0 +1,100 @@
+# Executable physical acceptance scenario. These numbers are simulation
+# benchmarks, not a selected aircraft, sea state, or calibrated measurement.
+mode: physical
+stage: physical_model
+debug_suggestion: true
+research_result: false
+placement: post_takeoff_motion_snapshot
+battery_placeholder_meaning: >-
+  Opaque stage-1 resource token copied unchanged. It is not watt-hours,
+  state of charge, or a consumed physical quantity.
+
+scenario:
+  name: physical_debug
+  grid_rows: 2
+  grid_cols: 3
+  max_motion_steps: 8
+  seed: 0
+  battery_placeholder: 1.0
+  shore_base_cell: {row: 0, col: 0}
+  blocked_cells: []
+  uavs:
+    - {id: uav_0, row: 0, col: 0}
+    - {id: uav_1, row: 1, col: 2}
+  direct_route: [[0, 0], [0, 1], [0, 2]]
+  refresh_route: [[0, 0], [1, 0], [1, 1], [1, 2], [0, 2]]
+
+physics:
+  space:
+    cell_size_m: 100
+    origin_x_m: 0
+    origin_y_m: 0
+    altitude_m: 50
+    shore_antenna_height_m: 15
+    buoy_antenna_height_m: 2
+  timing:
+    ground_speed_mps: 10
+    sense_duration_s: 2
+    communicate_duration_s: 3
+    max_physics_dt_s: 1
+  limits:
+    max_airspeed_mps: 20
+  wind:
+    mean_east_mps: 0
+    mean_north_mps: 0
+    sigma_mps: 0.5
+    length_m: 200
+    tau_s: 30
+  buoys:
+    radius_m: 5
+    sigma_m: 2
+    tau_s: 60
+    items:
+      - {id: buoy_a, anchor_cell: {row: 1, col: 0}}
+      - {id: buoy_b, anchor_cell: {row: 1, col: 1}}
+  propulsion:
+    # Zeng, Xu, and Zhang Table I inputs with the rounded disk area.
+    # P0, Pi, and v0 are derived in code and are not stored here.
+    source: zeng_table_i_rounded_area
+    weight_n: 100
+    profile_drag_coefficient: 0.012
+    induced_correction: 0.1
+    air_density_kgpm3: 1.225
+    rotor_disk_area_m2: 0.79
+    solidity: 0.05
+    tip_speed_mps: 200
+    fuselage_drag_ratio: 0.3
+  links:
+    min_distance_m: 1
+    max_distance_m: 100000
+    buoy_to_uav:
+      frequency_hz: 2.4e+9
+      bandwidth_hz: 1.0e+6
+      tx_power_dbm: 20
+      tx_gain_dbi: 2
+      rx_gain_dbi: 8
+      noise_figure_db: 5
+      temperature_k: 290
+      beta_rad: 0.5
+      attenuation_max_db: 20
+      other_loss_db: 0
+      residual_sigma_db: 0.25
+      residual_length_m: 200
+      residual_tau_s: 30
+    uav_to_shore:
+      frequency_hz: 2.4e+9
+      bandwidth_hz: 1.0e+6
+      tx_power_dbm: 23
+      tx_gain_dbi: 8
+      rx_gain_dbi: 8
+      noise_figure_db: 5
+      temperature_k: 290
+      beta_rad: 0.5
+      attenuation_max_db: 20
+      other_loss_db: 0
+      residual_sigma_db: 0.25
+      residual_length_m: 200
+      residual_tau_s: 30
+  risk:
+    mission_risk_limit: 0.01
+    survivor_conditional_risk_limit: null

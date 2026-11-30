@@ -1,7 +1,5 @@
 # Physics
 
-This directory will hold the explicit motion and energy models used by the live environment and by the generative world model. It is not an importable package until an implementation adds `__init__.py`.
+Importable models for coordinates, wind, buoy displacement, rotor power, and directed links. The environment owns the phase clock and commits state. Formulas, units, and calibration status are in `docs/physics.md`.
 
-Version 1 keeps altitude, ground speed, waveform, scan pattern, and transmit power fixed. The numeric values are unset in `configs/base.yaml`. Future code accounts for time and device energy when a vehicle detours, hovers to sense, or requests a short pilot. It does not add satellite links, a high-altitude platform, wireless charging, or three-dimensional trajectories.
-
-No power or noise number is implied by this scaffold.
+This package does not sense, deliver packets, estimate mission risk, or select an aircraft.
