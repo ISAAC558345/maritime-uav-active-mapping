@@ -1,0 +1,89 @@
+schema_version: 1
+
+project:
+  name: maritime-uav-active-mapping
+  package: maritime_uav
+  status: scaffolding
+
+# Settings fixed for the first version. Do not treat debug_suggestions or
+# undetermined as paper results.
+confirmed:
+  num_uavs: 2
+  vehicle_class: homogeneous_multirotor
+  fixed_altitude: true
+  grid_dimension: 2
+  motion: four_connected_plus_stay
+  moves: [north, south, east, west, stay]
+  shore_base_id: shore_base
+  single_shore_base: true
+  data_path: [buoy, uav_cache, shore_base]
+  uav_payload_relay: false
+  environment_information_sharing: scheduler
+  phased_sensing_and_communication: true
+  phase_order: [move, sense, communicate]
+  map_layers: [wind, buoy_position, link, task_resource]
+  sensors:
+    buoy_geometry: radar
+    wind: airborne_sensor
+    link: [comm_pilot, comm_feedback]
+  buoy_anchors_known: true
+  buoy_position_dynamic_near_anchor: true
+  layer_record: [mean, covariance, observed_at_step, source]
+  observation_refreshes_matching_record_only: true
+  demand_inputs: [candidate_routes, visit_counts]
+  detour_hover_and_pilot_cost_accounted: true
+  cell_visit_bonus: false
+  objective: importance_weighted_on_time_bits_at_shore_base
+  importance_fixed: true
+  wait_changes_urgency_not_importance: true
+  info_refresh_value_added_to_delivery_reward: false
+  constraints: [battery, deadline, return_home, mission_risk, survivor_conditional_risk]
+  mission_risk_limit: 0.01
+  fixed_ground_speed: true
+  fixed_waveform: true
+  fixed_scan_template: true
+  fixed_transmit_power: true
+  excluded: [satellite, hap, wireless_charging, trajectory_3d]
+
+# Initial debugging suggestions. These are not identified paper parameters.
+debug_suggestions:
+  grid_rows: 2
+  grid_cols: 3
+  horizon_steps: 20
+  seed: 0
+  note: "Debug suggestions only. Not identified paper parameters."
+
+# Null means the value must be filled before any experiment uses it.
+undetermined:
+  altitude_m: null
+  cell_size_m: null
+  ground_speed_m_per_s: null
+  step_duration_s: null
+  substep_clock: null
+  shore_base_cell: null
+  initial_uav_cells: null
+  initial_battery: null
+  radar_period_steps: null
+  aircraft_power: null
+  sensing_energy: null
+  pilot_energy: null
+  hover_energy: null
+  battery_capacity: null
+  wind_process_noise: null
+  wind_measurement_noise: null
+  buoy_motion_scale_m: null
+  buoy_measurement_noise: null
+  link_measurement_noise: null
+  link_quality_definition: null
+  survivor_conditional_risk_limit: null
+  discount: null
+  packet_discovery_rule: null
+
+config_composition:
+  loader_implemented: false
+  order:
+    - configs/base.yaml
+    - configs/scenarios/<scenario>.yaml
+    - configs/models/<model>.yaml
+    - configs/planners/<planner>.yaml
+  override: "A later file replaces the same key. No loader is implemented in this round."

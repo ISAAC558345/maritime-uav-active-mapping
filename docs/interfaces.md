@@ -1,0 +1,120 @@
+# Interfaces
+
+The contracts live in `src/maritime_uav/core/interfaces.py`. The data containers live in `src/maritime_uav/core/types.py`. Protocol bodies and concrete classes both raise `NotImplementedError`. Calling a protocol does not return an empty action, an empty forecast, or a zero reward.
+
+Time is an integer decision index, `step`. One committed step applies `move`, then `sense`, then `communicate`. Observations produced by that step carry the same `step`. `time_s` is `None` until `undetermined.step_duration_s` is set. A decision view is aligned only when the belief, task resources, and risk budget share that step.
+
+`observation_id` identifies one measurement event and is an opaque unique string inside an episode. Sharing the event reuses the id. A new measurement receives a new id even when the subject is unchanged. `subject_id` identifies the map item:
+
+- wind cell: `cell:{row}:{col}`
+- buoy: `buoy:{buoy_id}`
+- designated link: `link:{buoy_id}:{peer_id}`
+
+## Information classes
+
+| Container | Class | Who may read it |
+| --- | --- | --- |
+| `WorldState` | Ground truth. | Live simulator only. |
+| `DecisionView` | Decision-visible aggregate. | Runner, demand, proposal, planner, safety, encoder. |
+| `BeliefState` | Map posterior. | Same decision-visible readers, plus the map updater. |
+| `TaskResourceState` | Reported vehicles, known packets, routes, visit counts. | Decision-visible readers. |
+| `RiskBudget` | Risk limits and remaining budget. | Decision-visible readers. |
+| `GraphFeatures` | Encoder features. | Value head, proposal, and search heuristics. |
+| `SimulatedState` | One search branch, including hypothesized truth. | Belief sampler and generative model. |
+
+`WorldState` holds true buoy offsets, true wind, true links, the full packet set, and the simulator copy of vehicle state. Its random generator is not a field. The generator stays private to `GridMaritimeEnv`.
+
+`BeliefState` holds wind posteriors, per-buoy EKF posteriors, designated-link posteriors, and the observation ids already applied. It has no true-state fields.
+
+`SimulatedState` repeats the hidden fields because a branch is a hypothesized world. It also carries `branch_id`. Producing a successor replaces the value. Search must not use that object as the live `WorldState`.
+
+`GraphFeatures.node_embeddings` exist so an implemented encoder has a return type. No scaffold constructs a zero embedding.
+
+## Types used by name in the research design
+
+| Type | Role |
+| --- | --- |
+| `UAVState` | Cell, battery, cache packet ids, and mode. |
+| `BuoyState` | Identity, known anchor, hidden offset, and hidden cell. |
+| `BuoyBelief` | Anchor plus EKF position estimate. |
+| `DataPacket` | Source, size, fixed importance, deadline, location, and holder. |
+| `TaskRoute` | Candidate route. Not a reward script. |
+| `JointAction` | One `UAVAction` per vehicle: move, selected packet, sense request, pilot target, and uploads. |
+| `ObservationBatch` | Timestamped, identified observations from one step. |
+| `TransitionSample` | Branch successor, simulated observations, delivery reward, termination, and failure. |
+| `EnvironmentStep` | Next decision view, real observations, delivery reward, termination, and failure. |
+| `RiskBudget` | Mission budget and survivor-conditional budget, including whether the latter is configured. |
+| `RegionDemand` | Explicit demand for one cell. |
+| `InformationRefreshValue` | Separate refresh score. It is not part of either reward container. |
+| `SafetyDecision` | Acceptance, return requirement, and reasons. |
+| `FailureInfo` | Failure kind, step, subject, and detail. |
+
+Layer means and covariances use tuples so the scaffold does not import NumPy. A later filter may use arrays internally and convert at this boundary.
+
+Covariance layout, once a filter exists:
+
+- wind mean length 2, covariance length 4
+- buoy position mean length 2, covariance length 4
+- link mean length 1, covariance length 1
+
+Those widths are the planned record shape, not fitted noise parameters.
+
+Packet ownership is one record in the task inventory. `UAVState.cache` repeats ids and does not carry a second copy of the packet. A cached id is consistent only when the packet location is `in_uav_cache` and the holder is that UAV. Delivery location is `at_shore_base` with holder `shore_base`.
+
+## Methods
+
+| Method | Input | Output | Time and access |
+| --- | --- | --- | --- |
+| `MaritimeEnvironment.reset` | Optional episode seed. | `DecisionView`. | Seed initializes only the private simulator generator. The view starts at the initial step. |
+| `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Applies the current step on the live world and returns the next view. |
+| `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
+| `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
+| `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |
+| `DemandPredictor.predict` | Belief and resources. | `tuple[RegionDemand, ...]`. | Uses routes and visit counts at the resource step. |
+| `GenerativeModel.step` | `SimulatedState`, `JointAction`, branch generator. | `TransitionSample`. | Rolls one branch forward. Live state is not an argument. |
+| `GenerativeModel.log_likelihood` | `SimulatedState`, `Observation`. | Natural log likelihood. | Scores the observation under the hypothesis. |
+| `ProposalPolicy.propose` | Belief, resources, risk. | Candidate `JointAction` values. | Shared decision view only. |
+| `Planner.plan` | Belief, resources, risk. | One `JointAction`. | Final decision. May use sampler, world model, and proposal internally. |
+| `RiskGuard.validate` | Belief, resources, action, risk. | `SafetyDecision`. | Legality and budget check from visible state. |
+| `RiskGuard.return_feasible` | `UAVState`, resources. | Boolean when implemented. | Uses the reported vehicle and the configured base cell. |
+| `RiskGuard.update_budget` | Budget, optional failure, step. | `RiskBudget`. | Budget that applies at the given step. |
+| `GraphEncoder.encode` | Belief, resources, demand. | `GraphFeatures`. | Relation encoding, not a covariance write. |
+| `ValueModel.value` | `GraphFeatures`. | Feature score. | Not the delivery reward. |
+
+Concrete classes: `GridMaritimeEnv`, `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead`.
+
+`PomcpowPlanner` is constructed with a `BeliefMapModel`, a `GenerativeModel`, and a `ProposalPolicy`. That records the search wiring. `plan` does not call them while search is unimplemented, and the environment object is not stored.
+
+## Configuration crosswalk
+
+Confirmed Python constants and YAML keys:
+
+| Python | YAML |
+| --- | --- |
+| `SHORE_BASE_ID` (`shore_base`) | `confirmed.shore_base_id` |
+| `CONFIRMED_MISSION_RISK_LIMIT` (`0.01`) | `confirmed.mission_risk_limit` |
+| `PHASE_ORDER` | `confirmed.phase_order` |
+| `Move` values `north`, `south`, `east`, `west`, `stay` | `confirmed.moves` |
+| Two vehicles | `confirmed.num_uavs` |
+| No cell-visit reward | `confirmed.cell_visit_bonus: false` |
+| Refresh value excluded from delivery reward | `confirmed.info_refresh_value_added_to_delivery_reward: false` |
+
+Planner inputs in `configs/planners/pomcpow.yaml` are `belief_state`, `task_resource_state`, and `risk_budget`, matching `plan(belief, resources, risk)`.
+
+Model roles:
+
+| YAML | Python |
+| --- | --- |
+| `wind_and_link.filter: spatiotemporal_gp_kalman` | `SpatiotemporalBeliefMap` wind and link records |
+| `buoy_position.filter: ekf` | `BuoyBelief` |
+| `update_rule: refresh_matching_layer_only` | `BeliefMapModel.update` |
+| `encoder.type: hgt` and `replaces_covariance: false` | `HGTGraphEncoder` |
+| `value_head.type: mlp` | `MLPValueHead` |
+| `proposal.type: ppo` and `replaces_belief_search: false` | `PPOProposalPolicy` |
+| `mix_search_executed_actions_into_on_policy_update: false` | PPO data-separation rule |
+| `world_model.type: explicit_physics_and_statistics` | `ExplicitGenerativeModel` |
+| `mutates_live_environment: false` | Search isolation rule |
+
+`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`, repeated as a non-executable illustration in `configs/scenarios/small_grid.yaml`.
+
+Unset physical and algorithm numbers stay `null` in the YAML templates. They are not given hidden defaults in Python.

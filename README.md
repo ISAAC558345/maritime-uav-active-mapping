@@ -1,0 +1,147 @@
+# Task-Driven Active Mapping and Cooperative Planning for Maritime UAVs
+
+A UAV can spend time and energy to refresh regions that future tasks will use. The research question is when that detour improves later routing, communication scheduling, and multi-UAV task division enough to increase long-horizon delivery. The detour is not created by paying an extra reward for entering a designated cell.
+
+Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
+
+## Status
+
+**Scaffolding only.** The repository skeleton, configuration templates, data structures, and module contracts are in place. The grid environment, physics, sensing, map filter, demand forecast, world model, belief search, and learning models are not implemented. There is no runnable demonstration, training entry, or evaluation entry.
+
+## Core loop
+
+Regional map and its aging → forecast the information future tasks will need → decide which regions are worth refreshing → jointly plan sensing routes and task division → update the map from new observations and decide again.
+
+```text
+observations
+  → probabilistic map
+  → information demand and candidate generation
+  → belief search ↔ world model
+  → executed joint action
+  → new observations
+```
+
+The shared scheduler holds the map. Search and the world model alternate on simulated branches. Only the committed joint action is applied to the live environment. See [docs/architecture.md](docs/architecture.md).
+
+## What is present
+
+- Package layout under `src/maritime_uav/`, with contracts in `core` and unimplemented module classes that raise `NotImplementedError`.
+- Configuration templates that separate confirmed settings, debug suggestions, and unset parameters.
+- Documentation for architecture, interfaces, assumptions, future tests, references, and licensing.
+
+The only executable rule in the scaffold is grid adjacency: a move stays put or enters a side-adjacent cell (`is_legal_move`). It is not a simulator.
+
+## What is not implemented
+
+- Two-dimensional grid transition, energy, wind, buoy motion, and links.
+- Phased sensing, packet pickup, and delivery.
+- GP–Kalman and EKF updates, demand calculation, and the generative model.
+- POMCPOW search, the HGT encoder, the MLP value head, and PPO proposals.
+- Training, evaluation, baselines, and ablation studies.
+
+No method returns a random action, a zero embedding, a fixed reward, or an empty forecast as a stand-in result.
+
+## Confirmed system boundaries
+
+1. Version 1 uses two homogeneous multirotor UAVs at a fixed altitude.
+2. The mission area is a two-dimensional grid.
+3. A UAV moves to a side-adjacent cell or stays. Diagonal motion is outside the action set.
+4. One shore base schedules the vehicles, receives data, and handles takeoff and landing.
+5. Payload flows from buoy to UAV cache to the shore base.
+6. UAV-to-UAV payload relay is disabled.
+7. The vehicles share environmental information and divide work through the scheduler.
+8. Sensing and communication are phased: move, then sense, then communicate.
+9. The map stores wind, identified buoy positions, link state for a designated peer, and the related task and resource state.
+10. Radar updates buoy geometry, the airborne sensor updates wind, and a pilot or feedback updates the named link.
+11. Buoy anchors are known. True positions move near those anchors.
+12. Each layer stores an estimate, uncertainty, observation time, and observation source.
+13. A new valid observation refreshes the matching record. It does not mark the whole cell as known.
+14. Several candidate task routes and historical visit counts forecast where information will be needed.
+15. A deliberate detour, a sensing hover, and a short pilot are allowed. Their time and device energy are charged explicitly.
+16. The objective is importance-weighted on-time bits. Only data that reaches the shore base counts.
+17. Importance is fixed. Waiting may change scheduling urgency and must not increase that packet's weight.
+18. Battery, deadlines, return, mission risk, and survivor-conditional risk remain constraints.
+19. The mission-risk limit is 0.01. The survivor-conditional risk threshold is unset.
+20. Ground speed, waveform, scan template, and transmit power are fixed. The version does not add a satellite, a high-altitude platform, wireless charging, or three-dimensional paths.
+
+Route labels on a two-by-three illustration, with row 0 at the top:
+
+```text
+1 — 3 — 2
+4 — 5 — 6
+```
+
+Direct route: `1 → 3 → 2`, cells `(0,0) → (0,1) → (0,2)`.
+
+Refresh route: `1 → 4 → 5 → 6 → 2`, cells `(0,0) → (1,0) → (1,1) → (1,2) → (0,2)`.
+
+The labels are not row-major indices. Timing, reward, and open parameters are specified in [docs/assumptions.md](docs/assumptions.md).
+
+## Directory responsibilities
+
+| Path | Responsibility |
+| --- | --- |
+| `configs/` | Confirmed settings, debug suggestions, and unset model and planner parameters. |
+| `src/maritime_uav/core/` | Shared types and protocols. |
+| `src/maritime_uav/envs/` | Live grid simulator. Scaffold only. |
+| `src/maritime_uav/physics/` | Future fixed-altitude motion and energy. Notes only. |
+| `src/maritime_uav/sensing/` | Future phased sensing and communication records. Notes only. |
+| `src/maritime_uav/mapping/` | GP–Kalman wind and links, EKF buoy positions. Scaffold only. |
+| `src/maritime_uav/demand/` | Explicit route-and-history demand. Scaffold only. |
+| `src/maritime_uav/world_models/` | Branch generative model and observation likelihood. Scaffold only. |
+| `src/maritime_uav/planners/` | POMCPOW-style search that commits the joint action. Scaffold only. |
+| `src/maritime_uav/models/` | HGT encoder and MLP value head. Scaffold only. |
+| `src/maritime_uav/policies/` | PPO candidate proposals. Scaffold only. |
+| `src/maritime_uav/safety/` | Risk, return, and resource checks. Scaffold only. |
+| `src/maritime_uav/runners/` | Future interaction, training, and evaluation organization. |
+| `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
+| `scripts/` | Future command-line entries. None are provided. |
+| `tests/` | Future behavior tests. None are included. |
+| `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
+
+`physics/`, `sensing/`, `runners/`, and `utils/` contain notes and are not importable packages yet.
+
+## Dependencies
+
+Python 3.11 or newer is required. This repository is new and does not carry an older compatibility pin.
+
+`pyproject.toml` is the dependency declaration:
+
+- Base: NumPy and PyYAML, for later numerical code and configuration.
+- Optional `learning` extra: PyTorch, for the later encoder and PPO proposal.
+- Optional `dev` extra: pytest.
+
+Nothing in this round was installed. The import package does not import PyTorch or a graph-learning framework. There is no lock file. Historical pins from the reference repositories are not reused; see [docs/references.md](docs/references.md).
+
+Configuration files are templates. A later loader, not written yet, will deep-merge `configs/base.yaml`, then a scenario file, a model file, and a planner file. A later file overrides the same key. Local override files matching `configs/local*.yaml` are gitignored.
+
+## Development stages
+
+The repository scaffold is in place. None of the following stages is done:
+
+1. Two-dimensional grid environment.
+2. Dynamic environment and physical models.
+3. Phased sensing, communication, and data delivery.
+4. Probabilistic map, aging, and sharing.
+5. Regional information-demand prediction.
+6. Samplable world model.
+7. Small-scale check of deliberate detours.
+8. POMCPOW-style belief search.
+9. HGT and PPO candidate guidance.
+10. System integration, baselines, and ablation studies.
+
+## References and acknowledgements
+
+Organization ideas come from the MAPPO `on-policy` repository, the Heterogeneous Graph Transformer `pyHGT` repository, and the Julia `POMCPOW.jl` repository. No third-party algorithm source was copied. Details and the access limits of that reading are in [docs/references.md](docs/references.md).
+
+This project does not yet have a paper title, authors, DOI, or a public repository URL.
+
+## License
+
+No license has been selected, and no copyright holder has been named. See [docs/licensing.md](docs/licensing.md).
+
+## Repository scope
+
+Source, configuration templates, the documents above, future tests, and reference notes belong in this repository. Chat exports, prompts, review reports, handoff notes, daily logs, and raw run output do not. If those notes later need a directory, put them beside this repository, not inside it. This scaffold does not create that directory and does not depend on it.
+
+Further interface and testing notes: [docs/interfaces.md](docs/interfaces.md), [docs/testing.md](docs/testing.md).

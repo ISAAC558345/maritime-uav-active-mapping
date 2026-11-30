@@ -1,0 +1,71 @@
+# Research assumptions
+
+These are the version-1 assumptions used by the scaffold. Unset items stay unset. No numerical result in this document comes from a run.
+
+## System
+
+1. Two homogeneous multirotor UAVs fly at a fixed altitude.
+2. The mission area is a two-dimensional grid.
+3. Each vehicle stays or moves to a side-adjacent cell during the move phase.
+4. One shore base schedules both vehicles, receives payload, and is the takeoff and landing site. Its cell is not yet chosen.
+5. Payload moves from a buoy, to the cache of the UAV that collects it, to the shore base.
+6. The vehicles do not relay payload to each other.
+7. Environmental observations are merged by the scheduler. Task division is also decided there. There is one shared belief, not a private map per vehicle.
+8. A decision step is phased: move, sense, communicate. Sub-step clocks are not defined (`undetermined.substep_clock`).
+9. The posterior stores wind, a position filter for each buoy identity, and a link filter for each designated buoy-peer pair. Reported vehicles, known packets, routes, and visit counts are task and resource state, not covariance layers.
+10. Radar measures buoy geometry. The airborne sensor measures wind. A communication pilot or feedback measures the named link.
+11. Each buoy has a known anchor. Its true position moves near that anchor. The motion scale is unset.
+12. A layer record stores mean, covariance, the step of the last real observation, and the source of that observation.
+13. A new valid observation updates the matching record only. Other layers at the same location remain on their own posteriors.
+14. Demand uses the candidate routes and visit counts carried in task state. Version 1 computes that forecast explicitly.
+15. Detours, sensing hovers, and short pilots are ordinary actions. When their energy parameters exist, time and the relevant device energy are charged. No parameter grants a bonus for a cell.
+16. The objective maximizes importance-weighted bits that arrive at the shore base on time.
+17. `DataPacket.importance` is fixed at creation. Urgency may use the deadline and the current step, and that urgency is not substituted for importance.
+18. Battery, deadline, return-home, mission risk, and survivor-conditional risk are constraints.
+19. `mission_risk_limit` is 0.01. `survivor_conditional_risk_limit` is null.
+20. The choice to fix ground speed, waveform, scan template, and transmit power is confirmed. Their numeric values are null. Satellites, high-altitude platforms, wireless charging, and three-dimensional paths are out of scope.
+
+## Route illustration
+
+The labels below are the example's own labels. They are not a row-major renumbering. Row 0 is the top row and column 0 is the west column.
+
+```text
+(0,0)=1   (0,1)=3   (0,2)=2
+(1,0)=4   (1,1)=5   (1,2)=6
+```
+
+Direct route: `1 → 3 → 2`, which is `(0,0) → (0,1) → (0,2)`.
+
+Refresh route: `1 → 4 → 5 → 6 → 2`, which is `(0,0) → (1,0) → (1,1) → (1,2) → (0,2)`.
+
+Each consecutive pair shares a side. The same sequences are stored in `configs/scenarios/small_grid.yaml` as an illustration. That file is marked non-executable. The grid size is a debug suggestion, not a paper scenario.
+
+## Decision time
+
+At the beginning of step `t`, the runner holds a decision view predicted to `t`. The planner reads that view and returns one joint action. The live environment applies the three phases. Observations created by the step use `step == t`. Delivery reward for the step counts packets whose location becomes the shore base during the step and whose deadline is at least `t`. The map update consumes the batch, including duplicates only once. Prediction then produces the posterior used at `t + 1`.
+
+`WorldState` advances only inside `reset` and `step`. Search branches advance only inside `GenerativeModel.step`. Those generators are different objects.
+
+## Reward and refresh value
+
+The delivery contribution of one packet is `size_bits * importance` when it reaches the shore base on time. A late packet does not add that contribution. Waiting does not change `importance`.
+
+An information-refresh score may rank a candidate or guide search. `InformationRefreshValue` is the type reserved for that score. It is not a field of `TransitionSample` or `EnvironmentStep`, so it cannot be added again to a delivery return that the transition already computed.
+
+Historical visit counts constrain the demand forecast. They are not rewards.
+
+## Risk
+
+The mission-risk budget starts from the confirmed limit 0.01. How an action consumes that budget is not specified yet, so the guard does not invent a consumption table. The survivor-conditional threshold has no numeric value. Until it is set, that constraint is `not_configured` rather than silently disabled or replaced by the mission limit.
+
+Battery and return checks have the same status. `shore_base_cell`, `battery_capacity`, and the power terms are null, so the scaffold does not answer return feasibility.
+
+## Open parameters
+
+The following must be filled before an experiment can claim to use them. They are `null` in `configs/base.yaml`: altitude, cell size, ground speed, step duration, shore-base cell, initial UAV cells and battery, radar period, aircraft and sensing energy, battery capacity, wind and buoy and link noise, buoy motion scale, the definition of link quality, the survivor-conditional threshold, the discount factor, and the rule by which the scheduler discovers a packet that is still only at a buoy.
+
+Known packets in `TaskResourceState` may therefore be a subset of `WorldState.packets`. The scaffold does not assume the scheduler sees every packet.
+
+## Map aging
+
+`predict` may change a mean and its covariance as time advances. It does not change `observed_at_step` or `source`, because those fields describe the last real observation. A record that has never been observed uses source `prior` and a null observation step. Source `prediction` is reserved for a forecast product that is stored separately from the measurement record. An update writes the sensing source and the measurement step onto the matched record only.

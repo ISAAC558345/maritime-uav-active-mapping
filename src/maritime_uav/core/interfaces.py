@@ -1,0 +1,232 @@
+"""Module contracts.
+
+Concrete classes in the subpackages are scaffolds and raise
+``NotImplementedError``. These protocols are the shared signatures those
+classes follow. Time is the integer decision index ``step``. One committed
+step applies movement, sensing, and communication in ``PHASE_ORDER``.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Protocol
+
+from maritime_uav.core.types import (
+    BeliefState,
+    DecisionView,
+    EnvironmentStep,
+    FailureInfo,
+    GraphFeatures,
+    JointAction,
+    Observation,
+    ObservationBatch,
+    RegionDemand,
+    RiskBudget,
+    SafetyDecision,
+    SimulatedState,
+    TaskResourceState,
+    TransitionSample,
+    UAVState,
+)
+
+
+class MaritimeEnvironment(Protocol):
+    """Live simulator.
+
+    ``reset`` and ``step`` are the only operations that advance the hidden
+    world and its private random generator. Planning code does not call them.
+    """
+
+    def reset(self, *, seed: int | None = None) -> DecisionView:
+        """Initialize an episode and return the first decision view.
+
+        ``seed`` initializes only the simulator's generator. The returned view
+        has no true wind, true buoy offsets, or true link quality.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def step(self, action: JointAction) -> EnvironmentStep:
+        """Apply one phased joint action to the live world.
+
+        Reward counts only importance-weighted, on-time bits that arrive at
+        the shore base during this step.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class BeliefMapModel(Protocol):
+    """Probabilistic map: GP-Kalman wind and links, EKF buoy positions."""
+
+    def predict(self, belief: BeliefState, *, to_step: int) -> BeliefState:
+        """Propagate the posterior from ``belief.step`` to ``to_step``.
+
+        Aging may change means and covariances. It keeps the last observation
+        step and source, and it does not mark an entire cell as known.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def update(self, belief: BeliefState, observations: ObservationBatch) -> BeliefState:
+        """Refresh records that match a new observation's layer and subject.
+
+        An observation id already listed in ``seen_observation_ids`` is shared
+        duplicate input and does not create a second update. Other layers and
+        other subjects stay on their previous posterior.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def sample(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        *,
+        branch_id: str,
+        rng: random.Random,
+    ) -> SimulatedState:
+        """Draw one hypothesized world for a new search branch.
+
+        ``rng`` belongs to the caller. This method does not read or reseed the
+        live simulator. Reported vehicles and known packets initialize the
+        branch; wind, buoy motion, and links are drawn from the posterior.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class DemandPredictor(Protocol):
+    """Explicit forecast from candidate routes and historical visits."""
+
+    def predict(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+    ) -> tuple[RegionDemand, ...]:
+        """Forecast regional information demand at ``resources.step``.
+
+        Version 1 uses ``resources.routes`` and ``resources.visit_counts``.
+        ``belief`` supplies map identity only. The forecast is not a reward
+        for entering a cell.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class GenerativeModel(Protocol):
+    """Explicit physical and statistical model used inside search."""
+
+    def step(
+        self,
+        state: SimulatedState,
+        action: JointAction,
+        *,
+        rng: random.Random,
+    ) -> TransitionSample:
+        """Sample the next branch state, observations, reward, and failure.
+
+        ``state`` is a branch value. The live environment is not an argument.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def log_likelihood(self, state: SimulatedState, observation: Observation) -> float:
+        """Return the natural log observation likelihood under ``state``.
+
+        The observation's subject, layer, source, and value are the modeled
+        event. This is not a delivery reward.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class ProposalPolicy(Protocol):
+    """Candidate generator. It does not choose the executed joint action."""
+
+    def propose(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        risk: RiskBudget,
+    ) -> tuple[JointAction, ...]:
+        """Return candidate joint actions, including their scheduling choices.
+
+        The arguments are the shared decision view. Hidden truth is not an
+        argument.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class Planner(Protocol):
+    """Belief search that commits the executed joint action."""
+
+    def plan(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        risk: RiskBudget,
+    ) -> JointAction:
+        """Choose one joint action from the shared belief and visible resources.
+
+        The three arguments are the fields of one ``DecisionView``. Search may
+        call the belief sampler and the generative model on branch state. It
+        does not receive ``WorldState`` and does not call the live environment.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class RiskGuard(Protocol):
+    """Action legality, return feasibility, and risk-budget updates."""
+
+    def validate(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        action: JointAction,
+        risk: RiskBudget,
+    ) -> SafetyDecision:
+        """Judge whether ``action`` is legal under the visible state and budget.
+
+        The judgment covers grid motion, packet ownership, sensing and upload
+        choices, battery, deadlines, return progress, mission risk, and the
+        survivor-conditional constraint when that threshold is configured.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def return_feasible(self, uav: UAVState, resources: TaskResourceState) -> bool:
+        """Return whether the reported vehicle state can still reach the base.
+
+        The base cell is configuration, not a hidden map field. True wind is
+        not an argument.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+    def update_budget(
+        self,
+        risk: RiskBudget,
+        failure: FailureInfo | None,
+        *,
+        step: int,
+    ) -> RiskBudget:
+        """Return the budget that applies at ``step`` after an observed outcome."""
+        raise NotImplementedError("Abstract interface.")
+
+
+class GraphEncoder(Protocol):
+    """Heterogeneous graph encoder over the map posterior and task relations."""
+
+    def encode(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        demand: tuple[RegionDemand, ...],
+    ) -> GraphFeatures:
+        """Encode relations among map records, packets, routes, and demand.
+
+        The result is an encoder feature. It is not a covariance update.
+        """
+        raise NotImplementedError("Abstract interface.")
+
+
+class ValueModel(Protocol):
+    """MLP value head over encoder features."""
+
+    def value(self, features: GraphFeatures) -> float:
+        """Score encoded features for proposal guidance or a search leaf value.
+
+        This score is not the environment delivery reward.
+        """
+        raise NotImplementedError("Abstract interface.")
