@@ -9,6 +9,8 @@ from maritime_uav.envs.errors import (
     PhysicalStateError,
 )
 from maritime_uav.envs.grid_env import GridMaritimeEnv
+from maritime_uav.envs.mission_env import PhasedMissionEnv
+from maritime_uav.envs.mission_scenario import MissionScenario, load_mission_scenario
 from maritime_uav.envs.physical_env import PhysicalMaritimeEnv
 from maritime_uav.envs.physical_scenario import PhysicalScenario, load_physical_scenario
 from maritime_uav.envs.scenario import (
@@ -23,12 +25,15 @@ __all__ = [
     "GridMaritimeEnv",
     "IllegalActionError",
     "MotionConfigError",
+    "MissionScenario",
     "MotionScenario",
+    "PhasedMissionEnv",
     "PhysicalConfigError",
     "PhysicalEnvelopeError",
     "PhysicalMaritimeEnv",
     "PhysicalScenario",
     "PhysicalStateError",
+    "load_mission_scenario",
     "load_motion_scenario",
     "load_physical_scenario",
 ]

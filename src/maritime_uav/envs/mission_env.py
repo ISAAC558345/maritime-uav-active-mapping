@@ -1,0 +1,1117 @@
+"""Phased sensing, collection, and deadline-aware delivery.
+
+The decision view at the start of a step is index ``t``. Measurements and
+deliveries from that action are stamped with ``t``. A committed step returns
+the view at ``t + 1``. ``deadline_step == t`` can still be delivered in this
+step. After those deliveries are recorded, other packets with
+``deadline_step <= t`` expire.
+
+Communication uses the channel at the physics substep that contains the
+configured subslot start. That read does not add an extra wind, buoy, or
+residual update. Packet length, a pilot, and action order do not change how
+many times the shared world advances.
+
+A near request for a pilot is a configured control trigger. The buoy's short
+reply uses the buoy-to-UAV link and consumes ``buoy_tx_power_w * response_s``.
+The request itself does not use the buoy radio. UAV radio energy is charged
+only while a shore upload is actually transmitted. Sensor and communication
+device power are electrical loads, separate from that radio power.
+
+A finite airspeed above the cap fails that vehicle for the whole step. Its
+collections, uploads, and observations from this step are dropped, including
+a provisional shore receipt. Cache it still held at the start of the step is
+lost. A packet it tried to collect stays at the buoy. Energy already drawn is
+kept. The other vehicle finishes the same step. Numeric overflow and invalid
+geometry abort the trial and leave the committed state unchanged. The physical
+mode still rejects an envelope breach without committing.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+from maritime_uav.core.types import (
+    SHORE_BASE_ID,
+    DataPacket,
+    DecisionView,
+    EnvironmentStep,
+    FailureInfo,
+    FailureKind,
+    JointAction,
+    LinkEndpoint,
+    MapLayerKind,
+    Move,
+    Observation,
+    ObservationBatch,
+    ObservationSource,
+    PacketLocation,
+    SenseRequest,
+    UAVAction,
+    UAVMode,
+    format_buoy_subject,
+    format_cell_subject,
+    format_link_subject,
+)
+from maritime_uav.envs.errors import (
+    EpisodeClosedError,
+    IllegalActionError,
+    PhysicalStateError,
+)
+from maritime_uav.envs.grid_env import GridMaritimeEnv, _destination, _in_grid
+from maritime_uav.envs.mission_scenario import MissionScenario
+from maritime_uav.envs.physical_env import (
+    PhysicalMaritimeEnv,
+    PropulsionReport,
+    PropulsionSample,
+    SimulatorSnapshot,
+    _add_energy,
+    _require_finite,
+    _require_samples_finite,
+    _zero_energy,
+)
+from maritime_uav.physics.links import LinkDiagnostic
+from maritime_uav.physics.propulsion import relative_airspeed, rotor_power_w
+from maritime_uav.physics.random import clone_generator, generator_token, named_generator
+from maritime_uav.physics.timing import substep_durations
+from maritime_uav.physics.world import PhysicalSnapshot, PhysicalWorld, ResolvedMotion, build_world
+from maritime_uav.sensing.measurements import radar_geometry, wrap_angle
+from maritime_uav.sensing.transfer import (
+    RESULT_SUCCESS,
+    TransferAsk,
+    TransferOutcome,
+    plan_slot,
+    transmission_seconds,
+)
+
+_PHASE_INDEX = {"move": 0, "sense": 1, "communicate": 2}
+_SENSE_ACTIVE = {SenseRequest.RADAR, SenseRequest.WIND, SenseRequest.PILOT}
+
+
+@dataclass(frozen=True, slots=True)
+class CommEvent:
+    """One communication result inside a committed step."""
+
+    uav_id: str
+    kind: str
+    result: str
+    packet_id: str | None
+    buoy_id: str | None
+    start_s: float
+    end_s: float
+    duration_s: float
+    energy_j: float
+    snr_db: float | None
+    direction: str | None
+    transmitter_kind: str | None
+    transmitter_id: str | None
+    receiver_kind: str | None
+    receiver_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MissionCostReport:
+    """Joules recorded for the last committed step and the buoy radio ledger."""
+
+    propulsion: PropulsionReport
+    sensor_j: tuple[tuple[str, float], ...]
+    comm_device_j: tuple[tuple[str, float], ...]
+    rf_j: tuple[tuple[str, float], ...]
+    buoy_tx_j: tuple[tuple[str, float], ...]
+    buoy_remaining_j: tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MissionSnapshot:
+    """Committed mission state, including hidden streams, for tests."""
+
+    step: int
+    time_s: float
+    closed: bool
+    uavs: tuple[object, ...]
+    packets: tuple[DataPacket, ...]
+    trace_length: int
+    cumulative_energy: tuple[PropulsionSample, ...]
+    buoy_remaining_j: tuple[tuple[str, float], ...]
+    events: tuple[CommEvent, ...]
+    hidden: PhysicalSnapshot
+    observation_tokens: tuple[tuple[str, tuple[int, int, int]], ...]
+
+
+class PhasedMissionEnv(PhysicalMaritimeEnv):
+    """Two-UAV mission that senses, collects, and delivers on the physical clock."""
+
+    def __init__(self, scenario: MissionScenario) -> None:
+        if not isinstance(scenario, MissionScenario):
+            raise TypeError("scenario must be a MissionScenario")
+        super().__init__(scenario.physical)
+        self.mission = scenario
+        self._packets: tuple[DataPacket, ...] = ()
+        self._buoy_energy: dict[str, float] = {}
+        self._events: tuple[CommEvent, ...] = ()
+        self._obs_wind = None
+        self._obs_radar = None
+        self._obs_pilot = None
+        self._sensor_last: tuple[tuple[str, float], ...] = ()
+        self._comm_last: tuple[tuple[str, float], ...] = ()
+        self._rf_last: tuple[tuple[str, float], ...] = ()
+        self._buoy_tx_last: tuple[tuple[str, float], ...] = ()
+
+    @property
+    def mode(self) -> str:
+        return "mission"
+
+    def reset(self, *, seed: int | None = None) -> DecisionView:
+        """Validate the seed, build the replacement state, then commit it together."""
+
+        chosen = self._scenario.seed if seed is None else seed
+        if type(chosen) is not int:
+            raise TypeError("seed must be an int")
+        world = build_world(self.physical, chosen)
+        wind_gen = named_generator(chosen, "mission.observation.wind")
+        radar_gen = named_generator(chosen, "mission.observation.radar")
+        pilot_gen = named_generator(chosen, "mission.observation.pilot")
+        packets = _initial_packets(self.mission)
+        buoy_energy = {item.buoy_id: self.mission.buoy_energy_j for item in self.physical.buoys}
+        zeros = _zero_energy(self._scenario.uav_ids)
+        GridMaritimeEnv.reset(self, seed=chosen)
+        self._world = world
+        self._last_energy = zeros
+        self._cumulative_energy = zeros
+        self._links = ()
+        self._packets = packets
+        self._buoy_energy = buoy_energy
+        self._obs_wind = wind_gen
+        self._obs_radar = radar_gen
+        self._obs_pilot = pilot_gen
+        self._events = ()
+        self._sensor_last = _named_zeros(self._scenario.uav_ids)
+        self._comm_last = _named_zeros(self._scenario.uav_ids)
+        self._rf_last = _named_zeros(self._scenario.uav_ids)
+        self._buoy_tx_last = tuple((item.buoy_id, 0.0) for item in self.physical.buoys)
+        self._uavs = tuple(
+            replace(uav, cache=_cache_ids(uav.uav_id, packets)) for uav in self._uavs
+        )
+        self._trace = (self._uavs,)
+        return self._view()
+
+    def check_action(self, action: JointAction) -> tuple[str, ...]:
+        """Reject a bad mission action without changing the committed step."""
+
+        self._require_open()
+        if not isinstance(action, JointAction):
+            raise TypeError("action must be a JointAction")
+        return self._mission_reasons(action)
+
+    def step(self, action: JointAction) -> EnvironmentStep:
+        """Trial the phased step, then commit it or leave every ledger unchanged."""
+
+        reasons = self.check_action(action)
+        if reasons:
+            raise IllegalActionError(reasons)
+        if self._world is None or self._obs_wind is None:
+            raise EpisodeClosedError("Call reset before the next mission step.")
+        step_index = self._step
+        trial = _Trial(
+            world=self._world.clone(),
+            packets=self._packets,
+            buoy_energy=dict(self._buoy_energy),
+            obs_wind=clone_generator(self._obs_wind),
+            obs_radar=clone_generator(self._obs_radar),
+            obs_pilot=clone_generator(self._obs_pilot),
+        )
+        outcome = _execute(self, action, trial, step_index)
+        updated = _add_energy(self._cumulative_energy, outcome.energy)
+        _require_samples_finite("cumulative energy", updated)
+        for label, pairs in (
+            ("sensor energy", outcome.sensor_j),
+            ("comm device energy", outcome.comm_j),
+            ("rf energy", outcome.rf_j),
+        ):
+            for uav_id, joule in pairs:
+                _require_finite(f"{label}:{uav_id}", joule)
+        if not math.isfinite(outcome.reward):
+            raise PhysicalStateError("delivery reward is not finite")
+        self._commit_motion(action, outcome.failed_phase, outcome.packets)
+        self._world = trial.world
+        self._packets = outcome.packets
+        self._uavs = tuple(
+            replace(uav, cache=_cache_ids(uav.uav_id, outcome.packets)) for uav in self._uavs
+        )
+        self._trace = self._trace[:-1] + (self._uavs,)
+        self._buoy_energy = trial.buoy_energy
+        self._obs_wind = trial.obs_wind
+        self._obs_radar = trial.obs_radar
+        self._obs_pilot = trial.obs_pilot
+        self._last_energy = outcome.energy
+        self._cumulative_energy = updated
+        self._links = outcome.links
+        self._events = outcome.events
+        self._sensor_last = outcome.sensor_j
+        self._comm_last = outcome.comm_j
+        self._rf_last = outcome.rf_j
+        self._buoy_tx_last = outcome.buoy_tx_j
+        alive = any(uav.mode == UAVMode.ON_MISSION for uav in self._uavs)
+        truncated = self._step >= self._scenario.max_motion_steps
+        terminated = not alive
+        self._closed = truncated or terminated
+        return EnvironmentStep(
+            view=self._view(),
+            observations=ObservationBatch(outcome.observations),
+            reward=outcome.reward,
+            terminated=terminated,
+            truncated=truncated,
+            failure=outcome.failures[0] if outcome.failures else None,
+            failures=outcome.failures,
+            delivered_bits=outcome.delivered_bits,
+        )
+
+    def comm_events(self) -> tuple[CommEvent, ...]:
+        """Communication results of the last committed step."""
+
+        return self._events
+
+    def mission_costs(self) -> MissionCostReport:
+        """Phase joules and radio joules. Reading them does not advance time."""
+
+        return MissionCostReport(
+            propulsion=self.propulsion_report(),
+            sensor_j=self._sensor_last,
+            comm_device_j=self._comm_last,
+            rf_j=self._rf_last,
+            buoy_tx_j=self._buoy_tx_last,
+            buoy_remaining_j=tuple(self._buoy_energy.items()),
+        )
+
+    def mission_snapshot(self) -> MissionSnapshot:
+        """Copy the committed inventory, clock, and hidden streams."""
+
+        if self._world is None or not self._ready or self._obs_wind is None:
+            raise EpisodeClosedError("Call reset before reading the mission snapshot.")
+        hidden = self._world.snapshot()
+        return MissionSnapshot(
+            step=self._step,
+            time_s=self._world.time_s,
+            closed=self._closed,
+            uavs=self._uavs,
+            packets=self._packets,
+            trace_length=len(self._trace),
+            cumulative_energy=self._cumulative_energy,
+            buoy_remaining_j=tuple(self._buoy_energy.items()),
+            events=self._events,
+            hidden=hidden,
+            observation_tokens=(
+                ("mission.observation.wind", generator_token(self._obs_wind)),
+                ("mission.observation.radar", generator_token(self._obs_radar)),
+                ("mission.observation.pilot", generator_token(self._obs_pilot)),
+            ),
+        )
+
+    def debug_snapshot(self) -> SimulatorSnapshot:
+        return super().debug_snapshot()
+
+    def _view(self) -> DecisionView:
+        view = super()._view()
+        return replace(view, resources=replace(view.resources, packets=self._packets))
+
+    def _active_ids(self) -> tuple[str, ...]:
+        return tuple(uav.uav_id for uav in self._uavs if uav.mode == UAVMode.ON_MISSION)
+
+    def _commit_motion(
+        self,
+        action: JointAction,
+        failed_phase: dict[str, str],
+        packets: tuple[DataPacket, ...],
+    ) -> None:
+        moves = {item.uav_id: item.move for item in action.actions}
+        starts = {uav.uav_id: uav.cell for uav in self._uavs}
+        updated = []
+        for uav in self._uavs:
+            cache = _cache_ids(uav.uav_id, packets)
+            if uav.mode != UAVMode.ON_MISSION:
+                updated.append(replace(uav, cache=cache))
+                continue
+            phase = failed_phase.get(uav.uav_id)
+            if phase == "move":
+                cell = uav.cell
+                mode = UAVMode.FAILED
+            elif phase is not None:
+                cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
+                mode = UAVMode.FAILED
+            else:
+                cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
+                mode = UAVMode.ON_MISSION
+            updated.append(replace(uav, cell=cell, cache=cache, mode=mode))
+        self._uavs = tuple(updated)
+        self._step += 1
+        self._trace = self._trace + (self._uavs,)
+
+    def _mission_reasons(self, action: JointAction) -> tuple[str, ...]:
+        reasons: list[str] = []
+        expected = self._active_ids()
+        known = set(self._scenario.uav_ids)
+        records = action.actions
+        if not isinstance(records, tuple):
+            return ("invalid_action_container",)
+        if len(records) != len(expected):
+            reasons.append(f"uav_count: expected {len(expected)}, got {len(records)}")
+        seen: list[str] = []
+        moves: dict[str, Move] = {}
+        claims: dict[str, list[str]] = {}
+        packets = {item.packet_id: item for item in self._packets}
+        buoys = {item.buoy_id for item in self.physical.buoys}
+        for item in records:
+            if not isinstance(item, UAVAction):
+                reasons.append("invalid_action_record")
+                continue
+            uav_id = item.uav_id
+            if type(uav_id) is not str or not uav_id:
+                reasons.append("invalid_uav_id")
+                continue
+            if uav_id in seen:
+                reasons.append(f"duplicate_uav_id:{uav_id}")
+            seen.append(uav_id)
+            if uav_id not in known:
+                reasons.append(f"unknown_uav_id:{uav_id}")
+                continue
+            if uav_id not in expected:
+                reasons.append(f"inactive_uav:{uav_id}")
+                continue
+            if not isinstance(item.move, Move):
+                reasons.append(f"invalid_move:{uav_id}")
+            else:
+                moves[uav_id] = item.move
+            if not isinstance(item.sense, SenseRequest):
+                reasons.append(f"invalid_sense:{uav_id}")
+            elif item.sense is SenseRequest.PILOT and (
+                type(item.pilot_buoy_id) is not str or not item.pilot_buoy_id
+            ):
+                reasons.append(f"missing_pilot:{uav_id}")
+            pilot = item.pilot_buoy_id
+            if pilot is not None:
+                if type(pilot) is not str or not pilot:
+                    reasons.append(f"invalid_pilot:{uav_id}")
+                elif pilot not in buoys:
+                    reasons.append(f"unknown_buoy:{uav_id}:{pilot}")
+            task = item.task_packet_id
+            if task is not None:
+                if type(task) is not str or not task:
+                    reasons.append(f"invalid_task:{uav_id}")
+                elif task not in packets:
+                    reasons.append(f"unknown_packet:{uav_id}:{task}")
+                elif packets[task].location is not PacketLocation.AT_BUOY:
+                    reasons.append(f"not_at_buoy:{uav_id}:{task}")
+                else:
+                    claims.setdefault(task, []).append(uav_id)
+            uploads = item.upload_packet_ids
+            if not isinstance(uploads, tuple) or any(type(part) is not str or not part for part in uploads):
+                reasons.append(f"invalid_upload:{uav_id}")
+                continue
+            seen_upload: set[str] = set()
+            for packet_id in uploads:
+                if packet_id in seen_upload:
+                    reasons.append(f"duplicate_upload:{uav_id}:{packet_id}")
+                    continue
+                seen_upload.add(packet_id)
+                if packet_id == task:
+                    reasons.append(f"same_step_upload:{uav_id}:{packet_id}")
+                    continue
+                packet = packets.get(packet_id)
+                if packet is None:
+                    reasons.append(f"unknown_packet:{uav_id}:{packet_id}")
+                elif (
+                    packet.location is PacketLocation.IN_UAV_CACHE
+                    and packet.holder_id != uav_id
+                ):
+                    reasons.append(f"cross_upload:{uav_id}:{packet_id}")
+                elif not (
+                    packet.location is PacketLocation.IN_UAV_CACHE and packet.holder_id == uav_id
+                ):
+                    reasons.append(f"not_owned:{uav_id}:{packet_id}")
+        for uav_id in expected:
+            if uav_id not in seen:
+                reasons.append(f"missing_uav_id:{uav_id}")
+        for packet_id, holders in claims.items():
+            if len(holders) > 1:
+                reasons.append(f"duplicate_claim:{packet_id}")
+        if any(
+            reason.startswith(
+                (
+                    "uav_count",
+                    "duplicate_uav_id",
+                    "unknown_uav_id",
+                    "missing_uav_id",
+                    "inactive_uav",
+                    "invalid_move",
+                    "invalid_action_record",
+                    "invalid_action_container",
+                    "invalid_uav_id",
+                    "invalid_sense",
+                    "invalid_task",
+                    "invalid_pilot",
+                    "invalid_upload",
+                )
+            )
+            for reason in reasons
+        ):
+            return tuple(reasons)
+        if any(uav_id not in moves for uav_id in expected):
+            return tuple(reasons)
+        starts = {uav.uav_id: uav.cell for uav in self._uavs}
+        targets = {uav_id: _destination(starts[uav_id], moves[uav_id]) for uav_id in expected}
+        blocked = set(self._scenario.blocked_cells)
+        for uav_id in expected:
+            target = targets[uav_id]
+            if not _in_grid(self._scenario, target):
+                reasons.append(f"out_of_bounds:{uav_id}:{target.row},{target.col}")
+            elif target in blocked:
+                reasons.append(f"blocked_cell:{uav_id}:{target.row},{target.col}")
+        if len(expected) == 2:
+            first, second = expected
+            if targets[first] == targets[second]:
+                shared = targets[first]
+                reasons.append(f"same_target:{shared.row},{shared.col}")
+            if (
+                targets[first] == starts[second]
+                and targets[second] == starts[first]
+                and starts[first] != starts[second]
+            ):
+                reasons.append("swap")
+            for mover, other in ((first, second), (second, first)):
+                if (
+                    targets[other] == starts[other]
+                    and targets[mover] == starts[other]
+                    and starts[mover] != starts[other]
+                ):
+                    reasons.append(f"enter_occupied_stay:{mover}:{other}")
+        return tuple(reasons)
+
+
+@dataclass
+class _Trial:
+    world: PhysicalWorld
+    packets: tuple[DataPacket, ...]
+    buoy_energy: dict[str, float]
+    obs_wind: object
+    obs_radar: object
+    obs_pilot: object
+
+
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    energy: tuple[PropulsionSample, ...]
+    links: tuple[LinkDiagnostic, ...]
+    observations: tuple[Observation, ...]
+    events: tuple[CommEvent, ...]
+    failures: tuple[FailureInfo, ...]
+    failed_phase: dict[str, str]
+    packets: tuple[DataPacket, ...]
+    reward: float
+    delivered_bits: int
+    sensor_j: tuple[tuple[str, float], ...]
+    comm_j: tuple[tuple[str, float], ...]
+    rf_j: tuple[tuple[str, float], ...]
+    buoy_tx_j: tuple[tuple[str, float], ...]
+
+
+def _execute(env: PhasedMissionEnv, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
+    motions = _active_motions(env, action)
+    by_action = {item.uav_id: item for item in action.actions}
+    buckets = {uav_id: [0.0, 0.0, 0.0] for uav_id in env._scenario.uav_ids}
+    sensor = {uav_id: 0.0 for uav_id in env._scenario.uav_ids}
+    comm = {uav_id: 0.0 for uav_id in env._scenario.uav_ids}
+    rf = {uav_id: 0.0 for uav_id in env._scenario.uav_ids}
+    failed: dict[str, str] = {}
+    failure_infos: list[FailureInfo] = []
+    observations: list[Observation] = []
+    events: list[CommEvent] = []
+    links: list[LinkDiagnostic] = []
+    before_buoy = dict(trial.buoy_energy)
+    _fly(env, trial, motions, "move", buckets, sensor, comm, failed, failure_infos, by_action, step_index, observations)
+    _fly(env, trial, motions, "sense", buckets, sensor, comm, failed, failure_infos, by_action, step_index, observations)
+    _communicate(
+        env,
+        trial,
+        motions,
+        by_action,
+        buckets,
+        sensor,
+        comm,
+        rf,
+        failed,
+        failure_infos,
+        observations,
+        events,
+        links,
+        step_index,
+    )
+    kept = tuple(item for item in observations if item.observer_id not in failed)
+    public_events = tuple(
+        replace(event, result="voided_by_flight_failure")
+        if event.uav_id in failed and event.result == RESULT_SUCCESS
+        else event
+        for event in events
+    )
+    packets, reward, bits = _settle(trial.packets, public_events, failed, step_index)
+    order = {uav_id: index for index, uav_id in enumerate(env._scenario.uav_ids)}
+    failures = tuple(sorted(failure_infos, key=lambda item: order[str(item.subject_id)]))
+    energy = tuple(
+        PropulsionSample(uav_id, parts[0], parts[1], parts[2])
+        for uav_id, parts in buckets.items()
+    )
+    _require_samples_finite("step energy", energy)
+    buoy_tx = tuple(
+        (buoy_id, before_buoy[buoy_id] - trial.buoy_energy[buoy_id])
+        for buoy_id in before_buoy
+    )
+    return _Outcome(
+        energy=energy,
+        links=tuple(links),
+        observations=kept,
+        events=public_events,
+        failures=failures,
+        failed_phase=failed,
+        packets=packets,
+        reward=reward,
+        delivered_bits=bits,
+        sensor_j=tuple(sensor.items()),
+        comm_j=tuple(comm.items()),
+        rf_j=tuple(rf.items()),
+        buoy_tx_j=buoy_tx,
+    )
+
+
+def _fly(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    phase: str,
+    buckets: dict[str, list[float]],
+    sensor: dict[str, float],
+    comm: dict[str, float],
+    failed: dict[str, str],
+    failure_infos: list[FailureInfo],
+    by_action: dict[str, UAVAction],
+    step_index: int,
+    observations: list[Observation],
+) -> None:
+    del comm
+    duration = {
+        "move": env.physical.move_duration_s,
+        "sense": env.physical.sense_duration_s,
+        "communicate": env.physical.communicate_duration_s,
+    }[phase]
+    pieces = substep_durations(duration, env.physical.max_physics_dt_s)
+    sampled = False
+    phase_start = trial.world.time_s
+    if phase == "sense" and not pieces and env.mission.sample_offset_s == 0.0:
+        _sample(env, trial, motions, by_action, failed, observations, step_index)
+        sampled = True
+    for index, dt_s in enumerate(pieces):
+        if (
+            phase == "sense"
+            and not sampled
+            and trial.world.time_s + 1e-9 >= phase_start + env.mission.sample_offset_s
+        ):
+            _sample(env, trial, motions, by_action, failed, observations, step_index)
+            sampled = True
+        _substep(
+            env,
+            trial,
+            motions,
+            phase,
+            index,
+            len(pieces),
+            dt_s,
+            buckets,
+            sensor,
+            by_action,
+            failed,
+            failure_infos,
+            step_index,
+        )
+
+
+def _communicate(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    by_action: dict[str, UAVAction],
+    buckets: dict[str, list[float]],
+    sensor: dict[str, float],
+    comm: dict[str, float],
+    rf: dict[str, float],
+    failed: dict[str, str],
+    failure_infos: list[FailureInfo],
+    observations: list[Observation],
+    events: list[CommEvent],
+    links: list[LinkDiagnostic],
+    step_index: int,
+) -> None:
+    comm_start = trial.world.time_s
+    starts: list[tuple[float, object]] = []
+    cursor = comm_start
+    for slot in env.mission.slots:
+        starts.append((cursor, slot))
+        cursor += slot.duration_s
+    opened: set[str] = set()
+    pieces = substep_durations(env.physical.communicate_duration_s, env.physical.max_physics_dt_s)
+    if not pieces:
+        _open_slots(
+            env, trial, motions, by_action, starts, opened, comm, rf, failed,
+            observations, events, links, step_index, comm_start, 0.0,
+        )
+        return
+    for index, dt_s in enumerate(pieces):
+        _open_slots(
+            env, trial, motions, by_action, starts, opened, comm, rf, failed,
+            observations, events, links, step_index, trial.world.time_s, dt_s,
+        )
+        _substep(
+            env, trial, motions, "communicate", index, len(pieces), dt_s,
+            buckets, sensor, by_action, failed, failure_infos, step_index,
+        )
+
+
+def _open_slots(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    by_action: dict[str, UAVAction],
+    starts: list[tuple[float, object]],
+    opened: set[str],
+    comm: dict[str, float],
+    rf: dict[str, float],
+    failed: dict[str, str],
+    observations: list[Observation],
+    events: list[CommEvent],
+    links: list[LinkDiagnostic],
+    step_index: int,
+    now: float,
+    dt_s: float,
+) -> None:
+    motions_by_id = {motion.uav_id: motion for motion in motions}
+    horizon = now + dt_s if dt_s > 0.0 else now + 1e-12
+    for start, slot in starts:
+        if slot.uav_id in opened or start < now - 1e-9 or start >= horizon - 1e-12:
+            continue
+        opened.add(slot.uav_id)
+        if slot.uav_id in failed or slot.uav_id not in motions_by_id:
+            continue
+        comm[slot.uav_id] += env.mission.comm_device_power_w * slot.duration_s
+        _require_finite(f"comm device energy:{slot.uav_id}", comm[slot.uav_id])
+        asks = _asks(env, trial, motions_by_id[slot.uav_id], by_action[slot.uav_id], links)
+        outcomes, radio = plan_slot(
+            asks,
+            slot_start_s=start,
+            slot_duration_s=slot.duration_s,
+            control_summary_s=env.mission.control_summary_s,
+            snr_threshold_db=env.mission.snr_threshold_db,
+            buoy_tx_power_w=env.mission.buoy_tx_power_w,
+            uav_rf_power_w=env.mission.uav_rf_power_w,
+            buoy_energy_j=trial.buoy_energy,
+        )
+        rf[slot.uav_id] += radio
+        _require_finite(f"rf energy:{slot.uav_id}", rf[slot.uav_id])
+        for outcome in outcomes:
+            events.append(_event(slot.uav_id, outcome))
+            if outcome.kind == "pilot" and outcome.result == RESULT_SUCCESS:
+                _pilot_observation(env, trial, slot.uav_id, motions_by_id[slot.uav_id], outcome, observations, step_index)
+
+
+def _substep(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    phase: str,
+    index: int,
+    count: int,
+    dt_s: float,
+    buckets: dict[str, list[float]],
+    sensor: dict[str, float],
+    by_action: dict[str, UAVAction],
+    failed: dict[str, str],
+    failure_infos: list[FailureInfo],
+    step_index: int,
+) -> None:
+    pending: list[tuple[str, float]] = []
+    for motion in motions:
+        if motion.uav_id in failed:
+            continue
+        wind_east, wind_north = trial.world.wind_for(
+            motion, phase=phase, segment_index=index, segment_count=count
+        )
+        if phase == "move":
+            ground_east, ground_north = motion.ground_east_mps, motion.ground_north_mps
+        else:
+            ground_east, ground_north = 0.0, 0.0
+        _east, _north, speed = relative_airspeed(ground_east, ground_north, wind_east, wind_north)
+        _require_finite(f"airspeed:{motion.uav_id}", speed)
+        try:
+            power = rotor_power_w(speed, env.physical.rotor)
+        except OverflowError as exc:
+            raise PhysicalStateError(f"rotor power overflowed: {motion.uav_id}") from exc
+        _require_finite(f"rotor power:{motion.uav_id}", power)
+        try:
+            joule = power * dt_s
+        except OverflowError as exc:
+            raise PhysicalStateError(f"substep energy overflowed: {motion.uav_id}") from exc
+        _require_finite(f"substep energy:{motion.uav_id}", joule)
+        pending.append((motion.uav_id, joule))
+        if phase == "sense" and by_action[motion.uav_id].sense in _SENSE_ACTIVE:
+            sensor[motion.uav_id] += env.mission.sensor_power_w * dt_s
+            _require_finite(f"sensor energy:{motion.uav_id}", sensor[motion.uav_id])
+        if speed > env.physical.max_airspeed_mps:
+            failed[motion.uav_id] = phase
+            failure_infos.append(
+                FailureInfo(
+                    kind=FailureKind.FLIGHT_FAILURE,
+                    step=step_index,
+                    subject_id=motion.uav_id,
+                    detail=(
+                        f"OUT_OF_FLIGHT_ENVELOPE:{motion.uav_id}:{phase}:"
+                        f"{trial.world.time_s}:{speed}"
+                    ),
+                )
+            )
+    phase_index = _PHASE_INDEX[phase]
+    for uav_id, joule in pending:
+        updated = buckets[uav_id][phase_index] + joule
+        _require_finite(f"phase energy:{uav_id}:{phase}", updated)
+        buckets[uav_id][phase_index] = updated
+    trial.world.advance(dt_s)
+
+
+def _sample(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    by_action: dict[str, UAVAction],
+    failed: dict[str, str],
+    observations: list[Observation],
+    step_index: int,
+) -> None:
+    for motion in motions:
+        if motion.uav_id in failed:
+            continue
+        action = by_action[motion.uav_id]
+        if action.sense is SenseRequest.WIND:
+            east, north = trial.world.wind.vector(trial.world.cell_index(motion.end))
+            observations.append(
+                _measurement(
+                    step_index,
+                    trial.world.time_s,
+                    motion.uav_id,
+                    motion.end,
+                    ObservationSource.AIRBORNE_SENSOR,
+                    format_cell_subject(motion.end),
+                    MapLayerKind.WIND,
+                    (
+                        east + _draw(trial.obs_wind, env.mission.wind_noise_mps),
+                        north + _draw(trial.obs_wind, env.mission.wind_noise_mps),
+                    ),
+                )
+            )
+        elif action.sense is SenseRequest.RADAR:
+            for buoy in trial.world.buoys:
+                geometry = radar_geometry(
+                    trial.world.uav_xyz(motion.end),
+                    buoy.position_m(),
+                    max_slant_range_m=env.mission.radar_max_slant_range_m,
+                    min_horizontal_m=env.mission.radar_min_horizontal_m,
+                )
+                if geometry is None:
+                    continue
+                slant, azimuth = geometry
+                observations.append(
+                    _measurement(
+                        step_index,
+                        trial.world.time_s,
+                        motion.uav_id,
+                        motion.end,
+                        ObservationSource.RADAR,
+                        format_buoy_subject(buoy.buoy_id),
+                        MapLayerKind.BUOY_POSITION,
+                        (
+                            slant + _draw(trial.obs_radar, env.mission.radar_range_noise_m),
+                            wrap_angle(azimuth + _draw(trial.obs_radar, env.mission.radar_azimuth_noise_rad)),
+                        ),
+                    )
+                )
+
+
+def _asks(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motion: ResolvedMotion,
+    action: UAVAction,
+    links: list[LinkDiagnostic],
+) -> tuple[TransferAsk, ...]:
+    packets = {item.packet_id: item for item in trial.packets}
+    asks: list[TransferAsk] = []
+    pilot = action.pilot_buoy_id if type(action.pilot_buoy_id) is str else None
+    if action.sense is SenseRequest.PILOT or pilot is not None:
+        assert pilot is not None
+        snr, in_range = _gate(trial.world, motion, "buoy_to_uav", pilot, links)
+        asks.append(
+            TransferAsk(
+                kind="pilot",
+                packet_id=None,
+                buoy_id=pilot,
+                size_bits=1,
+                snr_db=snr,
+                in_range=in_range,
+                direction="buoy_to_uav",
+                transmitter_kind="buoy",
+                transmitter_id=pilot,
+                receiver_kind="uav",
+                receiver_id=motion.uav_id,
+                buoy_tx_seconds=env.mission.pilot_response_s,
+                occupy_seconds=env.mission.pilot_request_s + env.mission.pilot_response_s,
+            )
+        )
+    if action.task_packet_id is not None:
+        packet = packets[action.task_packet_id]
+        seconds = transmission_seconds(packet.size_bits, env.mission.bit_rate_bps)
+        snr, in_range = _gate(trial.world, motion, "buoy_to_uav", packet.source_buoy_id, links)
+        asks.append(
+            TransferAsk(
+                kind="collect",
+                packet_id=packet.packet_id,
+                buoy_id=packet.source_buoy_id,
+                size_bits=packet.size_bits,
+                snr_db=snr,
+                in_range=in_range,
+                direction="buoy_to_uav",
+                transmitter_kind="buoy",
+                transmitter_id=packet.source_buoy_id,
+                receiver_kind="uav",
+                receiver_id=motion.uav_id,
+                buoy_tx_seconds=seconds,
+                occupy_seconds=seconds,
+            )
+        )
+    for packet_id in action.upload_packet_ids:
+        packet = packets[packet_id]
+        seconds = transmission_seconds(packet.size_bits, env.mission.bit_rate_bps)
+        snr, in_range = _gate(trial.world, motion, "uav_to_shore", SHORE_BASE_ID, links)
+        asks.append(
+            TransferAsk(
+                kind="upload",
+                packet_id=packet.packet_id,
+                buoy_id=None,
+                size_bits=packet.size_bits,
+                snr_db=snr,
+                in_range=in_range,
+                direction="uav_to_shore",
+                transmitter_kind="uav",
+                transmitter_id=motion.uav_id,
+                receiver_kind="shore",
+                receiver_id=SHORE_BASE_ID,
+                buoy_tx_seconds=0.0,
+                occupy_seconds=seconds,
+            )
+        )
+    return tuple(asks)
+
+
+def _gate(
+    world: PhysicalWorld,
+    motion: ResolvedMotion,
+    direction: str,
+    remote_id: str,
+    links: list[LinkDiagnostic],
+) -> tuple[float | None, bool]:
+    if direction == "buoy_to_uav":
+        buoy = next(item for item in world.buoys if item.buoy_id == remote_id)
+        tx_xyz = buoy.position_m()
+        rx_xyz = world.uav_xyz(motion.end)
+    else:
+        tx_xyz = world.uav_xyz(motion.end)
+        rx_xyz = world.shore_xyz()
+    distance = math.dist(tx_xyz, rx_xyz)
+    if not math.isfinite(distance) or distance == 0.0:
+        raise PhysicalStateError(f"link distance is not usable:{direction}:{remote_id}")
+    if distance < world.min_distance_m or distance > world.max_distance_m:
+        return (None, False)
+    diagnostic = world.measure_one(motion, direction, remote_id)
+    links.append(diagnostic)
+    return (diagnostic.snr_db, True)
+
+
+def _pilot_observation(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    uav_id: str,
+    motion: ResolvedMotion,
+    outcome: TransferOutcome,
+    observations: list[Observation],
+    step_index: int,
+) -> None:
+    assert outcome.snr_db is not None and outcome.buoy_id is not None
+    noisy = outcome.snr_db + _draw(trial.obs_pilot, env.mission.pilot_noise_db)
+    endpoint = LinkEndpoint(outcome.buoy_id, uav_id)
+    observations.append(
+        Observation(
+            observation_id=_observation_id(
+                step_index, uav_id, MapLayerKind.LINK.value, format_link_subject(endpoint),
+                ObservationSource.COMM_PILOT.value,
+            ),
+            step=step_index,
+            time_s=outcome.end_s,
+            source=ObservationSource.COMM_PILOT,
+            observer_id=uav_id,
+            subject_id=format_link_subject(endpoint),
+            layer=MapLayerKind.LINK,
+            value=(noisy,),
+            observer_cell=motion.end,
+            link_direction="buoy_to_uav",
+            transmitter_kind="buoy",
+            transmitter_id=outcome.buoy_id,
+            receiver_kind="uav",
+            receiver_id=uav_id,
+        )
+    )
+
+
+def _measurement(
+    step_index: int,
+    time_s: float,
+    observer_id: str,
+    cell: object,
+    source: ObservationSource,
+    subject_id: str,
+    layer: MapLayerKind,
+    value: tuple[float, ...],
+) -> Observation:
+    return Observation(
+        observation_id=_observation_id(step_index, observer_id, layer.value, subject_id, source.value),
+        step=step_index,
+        time_s=time_s,
+        source=source,
+        observer_id=observer_id,
+        subject_id=subject_id,
+        layer=layer,
+        value=value,
+        observer_cell=cell,  # type: ignore[arg-type]
+    )
+
+
+def _event(uav_id: str, outcome: TransferOutcome) -> CommEvent:
+    return CommEvent(
+        uav_id=uav_id,
+        kind=outcome.kind,
+        result=outcome.result,
+        packet_id=outcome.packet_id,
+        buoy_id=outcome.buoy_id,
+        start_s=outcome.start_s,
+        end_s=outcome.end_s,
+        duration_s=outcome.duration_s,
+        energy_j=outcome.energy_j,
+        snr_db=outcome.snr_db,
+        direction=outcome.direction,
+        transmitter_kind=outcome.transmitter_kind,
+        transmitter_id=outcome.transmitter_id,
+        receiver_kind=outcome.receiver_kind,
+        receiver_id=outcome.receiver_id,
+    )
+
+
+def _settle(
+    packets: tuple[DataPacket, ...],
+    events: tuple[CommEvent, ...],
+    failed: dict[str, str],
+    step_index: int,
+) -> tuple[tuple[DataPacket, ...], float, int]:
+    by_id = {item.packet_id: item for item in packets}
+    reward = 0.0
+    bits = 0
+    for event in events:
+        if event.result != RESULT_SUCCESS or event.packet_id is None:
+            continue
+        packet = by_id[event.packet_id]
+        if event.kind == "collect" and packet.location is PacketLocation.AT_BUOY:
+            by_id[event.packet_id] = replace(
+                packet, location=PacketLocation.IN_UAV_CACHE, holder_id=event.uav_id
+            )
+        elif event.kind == "upload" and (
+            packet.location is PacketLocation.IN_UAV_CACHE and packet.holder_id == event.uav_id
+        ):
+            by_id[event.packet_id] = replace(
+                packet, location=PacketLocation.AT_SHORE_BASE, holder_id=SHORE_BASE_ID
+            )
+            if step_index <= packet.deadline_step:
+                reward += packet.size_bits * packet.importance
+                bits += packet.size_bits
+    for uav_id in failed:
+        for packet_id, packet in list(by_id.items()):
+            if packet.location is PacketLocation.IN_UAV_CACHE and packet.holder_id == uav_id:
+                by_id[packet_id] = replace(packet, location=PacketLocation.LOST)
+    for packet_id, packet in list(by_id.items()):
+        if packet.location in (
+            PacketLocation.AT_SHORE_BASE,
+            PacketLocation.LOST,
+            PacketLocation.EXPIRED,
+        ):
+            continue
+        if packet.deadline_step <= step_index:
+            by_id[packet_id] = replace(packet, location=PacketLocation.EXPIRED)
+    return tuple(by_id[item.packet_id] for item in packets), reward, bits
+
+
+def _active_motions(env: PhasedMissionEnv, action: JointAction) -> tuple[ResolvedMotion, ...]:
+    starts = {uav.uav_id: uav.cell for uav in env._uavs}
+    moves = {item.uav_id: item.move for item in action.actions if isinstance(item.move, Move)}
+    speed = env.physical.ground_speed_mps
+    resolved: list[ResolvedMotion] = []
+    for uav_id in env._active_ids():
+        start = starts[uav_id]
+        end = _destination(start, moves[uav_id])
+        resolved.append(
+            ResolvedMotion(
+                uav_id=uav_id,
+                start=start,
+                end=end,
+                ground_east_mps=(end.col - start.col) * speed,
+                ground_north_mps=(start.row - end.row) * speed,
+            )
+        )
+    return tuple(resolved)
+
+
+def _initial_packets(scenario: MissionScenario) -> tuple[DataPacket, ...]:
+    return tuple(
+        DataPacket(
+            packet_id=spec.packet_id,
+            source_buoy_id=spec.buoy_id,
+            size_bits=spec.size_bits,
+            importance=spec.importance,
+            created_step=0,
+            deadline_step=spec.deadline_step,
+            location=spec.location,
+            holder_id=spec.holder_id,
+        )
+        for spec in scenario.packets
+    )
+
+
+def _cache_ids(uav_id: str, packets: tuple[DataPacket, ...]) -> tuple[str, ...]:
+    return tuple(
+        item.packet_id
+        for item in packets
+        if item.location is PacketLocation.IN_UAV_CACHE and item.holder_id == uav_id
+    )
+
+
+def _named_zeros(uav_ids: tuple[str, ...]) -> tuple[tuple[str, float], ...]:
+    return tuple((uav_id, 0.0) for uav_id in uav_ids)
+
+
+def _draw(generator: object, sigma: float) -> float:
+    if sigma == 0.0:
+        return 0.0
+    return float(generator.normal(0.0, sigma))  # type: ignore[attr-defined]
+
+
+def _observation_id(step_index: int, observer: str, layer: str, subject: str, source: str) -> str:
+    return f"obs:{step_index}:{observer}:{layer}:{subject}:{source}"

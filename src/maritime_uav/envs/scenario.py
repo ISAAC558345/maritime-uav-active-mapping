@@ -116,6 +116,8 @@ def load_motion_scenario(path: str | Path) -> MotionScenario:
         raise MotionConfigError("motion scenario root must be a mapping")
     if raw.get("mode") == "physical":
         raise MotionConfigError("use load_physical_scenario for mode physical")
+    if raw.get("mode") == "mission":
+        raise MotionConfigError("use load_mission_scenario for mode mission")
     return build_motion_scenario(raw)
 
 

@@ -6,7 +6,7 @@ Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
 
 ## Status
 
-**Grid motion and the physical model are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Sensing, packet delivery, mapping, demand prediction, the world model, belief search, and learning are not implemented.
+**Grid motion, the physical model, and phased sensing and delivery are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. Mapping, demand prediction, the world model, belief search, and learning are not implemented.
 
 Public repository: https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -20,9 +20,10 @@ py -3.13 -m venv .venv
 .venv\Scripts\python -m pytest -q
 .venv\Scripts\python scripts\run_motion_check.py
 .venv\Scripts\python scripts\run_physical_check.py
+.venv\Scripts\python scripts\run_mission_check.py
 ```
 
-On Python 3.13.5 this tree reported `54 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. Both write under `outputs/`, which is gitignored, and neither opens a window. Running the physical script twice produced the same text.
+On Python 3.13.5 this tree reported `66 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. All three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched.
 
 ## Motion rules
 
@@ -38,9 +39,9 @@ Both vehicles compute their target cells from the same previous positions. `Grid
 
 A vehicle may enter a cell the other vehicle leaves during the same step when those conflicts are absent. This is a discrete cell rule, not a continuous separation or flight-safety proof.
 
-Sensing, pilot, task-service, and upload fields are rejected in this stage. They are not ignored. The motion-step budget sets `EnvironmentStep.truncated`. It does not set `terminated`, and it is not flight failure or mission success. Standing on the shore cell does not finish the mission or count as landing. After truncation, or before the first `reset`, `step` raises `EpisodeClosedError`.
+Grid and physical modes reject sensing, pilot, task-service, and upload fields. They are not ignored. Mission mode accepts those fields for the vehicles that are still on the mission. The motion-step budget sets `EnvironmentStep.truncated`. It does not set `terminated`, and it is not flight failure or mission success. Standing on the shore cell does not finish the mission or count as landing. After truncation, or before the first `reset`, `step` raises `EpisodeClosedError`.
 
-`battery_placeholder` in either scenario is an opaque token copied forward. It is not the joule ledger. `configs/scenarios/motion_debug.yaml` is a post-takeoff motion snapshot: the vehicles start on different cells inside one area. It does not authorize takeoff from two bases. `configs/scenarios/small_grid.yaml` remains the route illustration and is not a runner input. Physical parameters used by `PhysicalMaritimeEnv` are in `physical_debug.yaml` and [docs/physics.md](docs/physics.md). The null research fields in `configs/base.yaml` stay unset.
+`battery_placeholder` in either scenario is an opaque token copied forward. It is not the joule ledger. `configs/scenarios/motion_debug.yaml` is a post-takeoff motion snapshot: the vehicles start on different cells inside one area. It does not authorize takeoff from two bases. `configs/scenarios/small_grid.yaml` remains the route illustration and is not a runner input. Physical parameters used by `PhysicalMaritimeEnv` are in `physical_debug.yaml` and [docs/physics.md](docs/physics.md). Mission timing, sensor noise, the bit rate, and the SNR gate are in `mission_debug.yaml`. The null research fields in `configs/base.yaml` stay unset.
 
 ## Core loop
 
@@ -61,6 +62,7 @@ The shared scheduler holds the map. Search and the world model alternate on simu
 
 - Deterministic two-UAV grid motion in `GridMaritimeEnv`, including reset, simultaneous steps, joint rejection, coordinate and route validation, and motion-test truncation.
 - `PhysicalMaritimeEnv` and `load_physical_scenario` for the same motion plus wind, buoys, propulsion, airspeed limits, and directed links.
+- `PhasedMissionEnv` and `load_mission_scenario` for observations, pilot time, collection, cache ownership, shore upload, deadlines, and whole-step flight failure.
 - Contracts for the unimplemented map, demand, world model, search, and learning modules. Those classes still raise `NotImplementedError`.
 - Configuration templates that separate confirmed settings, debug scenarios, and unset research parameters.
 
@@ -68,8 +70,7 @@ The shared scheduler holds the map. Search and the world model alternate on simu
 
 ## What is not implemented
 
-- Actual sensing, pilots, packet pickup, and delivery. Reward is 0 because no bits are delivered. The physical mode only reserves those phase durations.
-- GP–Kalman and EKF updates, demand calculation, and the generative model.
+- GP–Kalman and EKF updates, demand calculation, and the generative model. Mission observations are returned to the caller and are not fused into a posterior.
 - Risk assessment, return-home probability, and continuous separation. The mission-risk limit is retained with status `not_assessed`.
 - POMCPOW search, the HGT encoder, the MLP value head, and PPO proposals.
 - Training, evaluation, baselines, and ablation studies.
@@ -116,7 +117,7 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | --- | --- |
 | `configs/` | Confirmed settings, debug suggestions, and unset model and planner parameters. |
 | `src/maritime_uav/core/` | Shared types and protocols. |
-| `src/maritime_uav/envs/` | Grid motion and the physical environment. |
+| `src/maritime_uav/envs/` | Grid motion, the physical environment, and the phased mission. |
 | `src/maritime_uav/physics/` | Coordinates, wind, buoys, rotor power, and links. |
 | `src/maritime_uav/sensing/` | Future phased sensing and communication records. Notes only. |
 | `src/maritime_uav/mapping/` | GP–Kalman wind and links, EKF buoy positions. Scaffold only. |
@@ -128,11 +129,11 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/safety/` | Risk, return, and resource checks. Scaffold only. |
 | `src/maritime_uav/runners/` | Future interaction, training, and evaluation organization. |
 | `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
-| `scripts/` | Headless motion and physical checks. |
-| `tests/` | Motion and physical acceptance tests. Later research behaviors are not covered. |
+| `scripts/` | Headless motion, physical, and mission checks. |
+| `tests/` | Motion, physical, and delivery acceptance tests. Mapping, search, and learning are not covered. |
 | `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
 
-`physics/` is importable. `sensing/`, `runners/`, and `utils/` contain notes and are not importable packages yet.
+`physics/` and `sensing/` are importable. `runners/` and `utils/` contain notes and are not importable packages yet.
 
 ## Dependencies
 
@@ -146,15 +147,15 @@ Python 3.11 or newer is required. This repository is new and does not carry an o
 
 Nothing in the import path loads PyTorch. There is no lock file. Historical pins from the reference repositories are not reused; see [docs/references.md](docs/references.md).
 
-`load_motion_scenario` and `load_physical_scenario` each read one scenario file. The planned deep merge of `configs/base.yaml`, a scenario, a model file, and a planner file is still not implemented. Files matching `configs/local*.yaml` stay gitignored.
+`load_motion_scenario`, `load_physical_scenario`, and `load_mission_scenario` each read one scenario file. The planned deep merge of `configs/base.yaml`, a scenario, a model file, and a planner file is still not implemented. Files matching `configs/local*.yaml` stay gitignored.
 
 ## Development stages
 
-Steps 1 and 2 are implemented. Stages 3 through 10 are not.
+Steps 1, 2, and 3 are implemented. Stages 4 through 10 are not.
 
 1. Two-dimensional grid environment. Implemented, including coordinate, route, and joint-action checks.
 2. Dynamic environment and physical models. Implemented as the acceptance model in `docs/physics.md`.
-3. Phased sensing, communication, and data delivery.
+3. Phased sensing, communication, and data delivery. Implemented in `PhasedMissionEnv`. The debug path collects on step 0 and delivers on step 1.
 4. Probabilistic map, aging, and sharing.
 5. Regional information-demand prediction.
 6. Samplable world model.

@@ -1,6 +1,6 @@
 # Architecture
 
-The research loop below is the intended system. Discrete two-UAV grid motion and the physical environment model are implemented. Map filtering, sensing, packet delivery, search, and learning are not. This document is not a report of an experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, and phased sensing and delivery are implemented. Map filtering, demand prediction, search, and learning are not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -23,7 +23,7 @@ flowchart TD
 
 | Module | Planned method | Boundary |
 | --- | --- | --- |
-| `envs` | `GridMaritimeEnv` for discrete motion, and `PhysicalMaritimeEnv` for the same motion plus a shared physical clock. | Neither mode senses, delivers packets, or assesses risk. |
+| `envs` | `GridMaritimeEnv`, `PhysicalMaritimeEnv`, and `PhasedMissionEnv`. | Mission mode senses, collects, and delivers. It does not update a posterior or assess failure probability. |
 | `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Not implemented. Will own the posterior covariance. |
 | `demand` | Explicit calculation from candidate routes and visit counts. | Forecasts need. It does not emit a cell-visit reward. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
@@ -35,7 +35,7 @@ flowchart TD
 
 ## How the pieces call each other
 
-A future runner owns either `GridMaritimeEnv` or `PhysicalMaritimeEnv` and that environment's private random streams. The physical runner may read propulsion and link reports. A planner receives only the decision view.
+A runner owns `GridMaritimeEnv`, `PhysicalMaritimeEnv`, or `PhasedMissionEnv` and that environment's private random streams. The physical runner may read propulsion and link reports. The mission runner may also read costs and communication events. A planner receives only the decision view.
 
 1. `reset` or `step` returns a `DecisionView`: shared `BeliefState`, reported `TaskResourceState`, and `RiskBudget`.
 2. `RouteDemandPredictor.predict` reads that view and returns regional demand.
@@ -68,7 +68,7 @@ HGT encoding, when it exists, reads the belief, reported resources, and demand. 
 
 ## Configuration layout
 
-Templates distinguish confirmed research settings, debug scenarios, and unset algorithm parameters. `load_motion_scenario` reads one motion file. `load_physical_scenario` reads one physical file and reuses the motion checks. The full merge order in `configs/base.yaml` is still not implemented. `src/maritime_uav/utils/README.md` records that future order.
+Templates distinguish confirmed research settings, debug scenarios, and unset algorithm parameters. `load_motion_scenario` reads one motion file. `load_physical_scenario` reads one physical file and reuses the motion checks. `load_mission_scenario` reads one mission file and reuses the physical checks. The full merge order in `configs/base.yaml` is still not implemented. `src/maritime_uav/utils/README.md` records that future order.
 
 ## Development stages
 

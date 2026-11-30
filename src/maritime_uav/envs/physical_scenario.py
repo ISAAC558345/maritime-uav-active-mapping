@@ -157,6 +157,12 @@ def load_physical_scenario(path: str | Path) -> PhysicalScenario:
         raise PhysicalConfigError("physical scenario root must be a mapping")
     if raw.get("mode") != "physical":
         raise PhysicalConfigError("mode must be physical")
+    return _scenario_from_document(raw)
+
+
+def _scenario_from_document(raw: dict[str, Any]) -> PhysicalScenario:
+    """Build a physical scenario from a document whose mode is already checked."""
+
     motion = build_motion_scenario(raw)
     space = _mapping(raw, "physics.space")
     timing = _mapping(raw, "physics.timing")

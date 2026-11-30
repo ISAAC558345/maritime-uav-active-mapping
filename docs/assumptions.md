@@ -60,6 +60,18 @@ At the beginning of step `t`, the runner holds a decision view predicted to `t`.
 
 `WorldState` advances only inside `reset` and `step`. Search branches advance only inside `GenerativeModel.step`. Those generators are different objects.
 
+## Sensing, slots, and settlement
+
+Mission mode keeps the same phase order. The returned view after a committed step is `t + 1`. Observations and deliveries from that action use step `t`. A packet with `deadline_step == t` can still be delivered. After those deliveries are recorded, a remaining packet with `deadline_step <= t` that is not at the shore and not already lost becomes `expired`.
+
+The communication channel for a subslot is the link state at the physics substep that contains the subslot start. Packet length, starting or stopping a pilot, and the order of the action entries do not add another wind, buoy, or residual update. The shared world advances once per physics substep of `T_m`, `T_s`, and `T_c`.
+
+Wind values are east and north components in m/s. Radar values are slant range in metres and azimuth in radians, measured from north toward east and wrapped to `(-pi, pi]`. A buoy is measured when that slant range is within `radar_max_slant_range_m`. If the horizontal separation is below `radar_min_horizontal_m`, the azimuth is undefined and that buoy produces no radar observation. A pilot value is SNR in dB. The near request is a configured control trigger and does not use the buoy radio. The buoy's short reply uses the buoy-to-UAV link and spends `buoy_tx_power_w * pilot_response_s` joules. UAV radio energy is `uav_rf_power_w` times the upload airtime. Sensor power and communication-device power are electrical loads, separate from that radio power. Airtime of one packet is `size_bits / bit_rate_bps` seconds.
+
+Observation noise uses the streams `mission.observation.wind`, `mission.observation.radar`, and `mission.observation.pilot`. Those streams are not the wind, buoy, or residual streams. The belief layers stay empty; this stage does not update a posterior.
+
+Settlement order on a committed mission step is: reject an illegal action with no change; abort a non-finite or geometrically unusable trial with no change; mark a finite airspeed breach as flight failure for that vehicle; apply collections and uploads of vehicles that remain healthy; add reward only for a first delivery with `t <= deadline_step`; then expire the packets above; then mark the failed vehicle's step-start cache `lost`. A collection attempted by the failed vehicle stays at the buoy. Deliveries already at the shore remain. The other vehicle finishes the same step and can continue alone. If both vehicles fail, the mission terminates. Ordinary channel failure, a short slot, insufficient buoy energy, and a link outside the service interval are business results. They do not remove a vehicle. Physical mode still rejects a finite airspeed breach without committing the step.
+
 ## Reward and refresh value
 
 The delivery contribution of one packet is `size_bits * importance` when it reaches the shore base on time. A late packet does not add that contribution. Waiting does not change `importance`.

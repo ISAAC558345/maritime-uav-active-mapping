@@ -27,7 +27,7 @@ The shore antenna is at the shore cell centre with the configured antenna height
 - Each positive phase is split into `ceil(T / max_physics_dt_s)` equal substeps. Both vehicles use the wind at the segment start. A moving vehicle interpolates the two cell-centre winds at the segment midpoint. Stay and the later phases use the arrival cell centre. The shared environment then advances once by that substep.
 - Link diagnostics are taken at `t_start + T_m + T_s`, including when `T_c` is zero. Reading them does not advance the clock. A committed step ends at `T_m + T_s + T_c`.
 
-This stage reserves the sense and communicate intervals. It does not generate observations, send pilots, collect packets, or deliver bits. Those belong to step 3.
+Physical mode reserves the sense and communicate intervals. It does not generate observations, send pilots, collect packets, or deliver bits. `PhasedMissionEnv` performs those operations and still uses this clock, propulsion, and propagation model.
 
 The phase order, the single shore base, and the delivery objective follow this repository's specification. Li et al., IEEE Internet of Things Journal, vol. 12, no. 24, 2025, and Li et al., arXiv:2607.00324v2, section II, are cited only as public discussions of phased maritime UAV operation. This model does not adopt the journal paper's fronthaul design or the preprint's high-altitude-platform architecture.
 
