@@ -357,3 +357,316 @@ def test_diagonal_route_and_shared_start_are_rejected() -> None:
         scenario(routes=(TaskRoute("bad", (GridCoord(0, 0), GridCoord(1, 1))),))
     with pytest.raises(MotionConfigError):
         scenario(uavs=(("uav_0", GridCoord(0, 0)), ("uav_1", GridCoord(0, 0))))
+
+
+def test_motion_debug_refresh_route_is_legal() -> None:
+    loaded = load_motion_scenario(ROOT / "configs" / "scenarios" / "motion_debug.yaml")
+    refresh = loaded.routes[1]
+    assert refresh.route_id == "refresh_route"
+    assert refresh.cells == (
+        GridCoord(0, 0),
+        GridCoord(1, 0),
+        GridCoord(1, 1),
+        GridCoord(1, 2),
+        GridCoord(0, 2),
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "field"),
+    [
+        (GridCoord(True, 0), "uav uav_0.row"),  # type: ignore[arg-type]
+        (GridCoord(1.5, 0), "uav uav_0.row"),  # type: ignore[arg-type]
+        (GridCoord("1", 0), "uav uav_0.row"),  # type: ignore[arg-type]
+        (GridCoord(0, False), "uav uav_0.col"),  # type: ignore[arg-type]
+    ],
+)
+def test_python_cell_components_are_rejected_before_lookup(cell: GridCoord, field: str) -> None:
+    with pytest.raises(MotionConfigError) as caught:
+        scenario(uavs=(("uav_0", cell), ("uav_1", GridCoord(2, 2))))
+    assert field in str(caught.value)
+
+
+def test_python_routes_reject_blocked_start_middle_and_end() -> None:
+    cases = (
+        (GridCoord(0, 0), "route direct_route enters blocked cell 0,0"),
+        (GridCoord(0, 1), "route direct_route enters blocked cell 0,1"),
+        (GridCoord(0, 2), "route direct_route enters blocked cell 0,2"),
+    )
+    route = TaskRoute(
+        "direct_route",
+        (GridCoord(0, 0), GridCoord(0, 1), GridCoord(0, 2)),
+    )
+    for blocked, message in cases:
+        with pytest.raises(MotionConfigError) as caught:
+            scenario(
+                blocked_cells=(blocked,),
+                uavs=(("uav_0", GridCoord(1, 1)), ("uav_1", GridCoord(2, 2))),
+                shore_base_cell=GridCoord(1, 0),
+                routes=(route,),
+            )
+        assert message in str(caught.value)
+
+
+def test_python_route_rejects_non_integer_cell_before_distance() -> None:
+    with pytest.raises(MotionConfigError) as caught:
+        scenario(
+            routes=(
+                TaskRoute(
+                    "direct_route",
+                    (GridCoord(0, 0), GridCoord(True, 0)),  # type: ignore[arg-type]
+                ),
+            )
+        )
+    assert "route direct_route[1].row" in str(caught.value)
+
+
+def _yaml_scenario(path: Path, body: str) -> None:
+    path.write_text(
+        "placement: post_takeoff_motion_snapshot\n"
+        "battery_placeholder_meaning: opaque placeholder, not energy\n"
+        "scenario:\n"
+        "  name: yaml_case\n"
+        "  grid_rows: 2\n"
+        "  grid_cols: 3\n"
+        "  max_motion_steps: 4\n"
+        "  seed: 0\n"
+        "  battery_placeholder: 1.0\n"
+        f"{body}",
+        encoding="utf-8",
+    )
+
+
+def test_yaml_rejects_non_integer_coordinates(tmp_path: Path) -> None:
+    path = tmp_path / "float_coord.yaml"
+    _yaml_scenario(
+        path,
+        "  shore_base_cell: {row: 0, col: 0}\n"
+        "  blocked_cells: []\n"
+        "  uavs:\n"
+        "    - {id: uav_0, row: 1.5, col: 0}\n"
+        "    - {id: uav_1, row: 1, col: 2}\n",
+    )
+    with pytest.raises(MotionConfigError) as caught:
+        load_motion_scenario(path)
+    assert "uav uav_0.row" in str(caught.value)
+
+    path = tmp_path / "bool_coord.yaml"
+    _yaml_scenario(
+        path,
+        "  shore_base_cell: {row: true, col: 0}\n"
+        "  blocked_cells: []\n"
+        "  uavs:\n"
+        "    - {id: uav_0, row: 0, col: 0}\n"
+        "    - {id: uav_1, row: 1, col: 2}\n",
+    )
+    with pytest.raises(MotionConfigError) as caught:
+        load_motion_scenario(path)
+    assert "shore_base_cell.row" in str(caught.value)
+
+    path = tmp_path / "string_coord.yaml"
+    _yaml_scenario(
+        path,
+        "  shore_base_cell: {row: 0, col: 0}\n"
+        "  blocked_cells:\n"
+        "    - {row: '1', col: 1}\n"
+        "  uavs:\n"
+        "    - {id: uav_0, row: 0, col: 0}\n"
+        "    - {id: uav_1, row: 1, col: 2}\n",
+    )
+    with pytest.raises(MotionConfigError) as caught:
+        load_motion_scenario(path)
+    assert "blocked_cells[0].row" in str(caught.value)
+
+
+def test_yaml_rejects_route_through_blocked_cell(tmp_path: Path) -> None:
+    path = tmp_path / "blocked_route.yaml"
+    _yaml_scenario(
+        path,
+        "  shore_base_cell: {row: 0, col: 0}\n"
+        "  blocked_cells:\n"
+        "    - {row: 1, col: 1}\n"
+        "  uavs:\n"
+        "    - {id: uav_0, row: 0, col: 0}\n"
+        "    - {id: uav_1, row: 1, col: 2}\n"
+        "  direct_route: [[0, 0], [0, 1], [0, 2]]\n"
+        "  refresh_route: [[0, 0], [1, 0], [1, 1], [1, 2], [0, 2]]\n",
+    )
+    with pytest.raises(MotionConfigError) as caught:
+        load_motion_scenario(path)
+    message = str(caught.value)
+    assert "refresh_route" in message
+    assert "blocked cell 1,1" in message
+
+
+def test_yaml_route_cell_string_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "route_string.yaml"
+    _yaml_scenario(
+        path,
+        "  shore_base_cell: {row: 0, col: 0}\n"
+        "  blocked_cells: []\n"
+        "  uavs:\n"
+        "    - {id: uav_0, row: 0, col: 0}\n"
+        "    - {id: uav_1, row: 1, col: 2}\n"
+        "  direct_route: [[0, 0], ['0', 1], [0, 2]]\n",
+    )
+    with pytest.raises(MotionConfigError) as caught:
+        load_motion_scenario(path)
+    assert "direct_route[1].row" in str(caught.value)
+
+
+def test_malformed_actions_return_stable_reasons_without_type_errors() -> None:
+    env = GridMaritimeEnv(scenario())
+    env.reset()
+    samples = [
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", Move.STAY, None, "wind", None, ()),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_sense:uav_0",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", Move.STAY, None, None, None, ()),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_sense:uav_0",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", "east", None, SenseRequest.NONE, None, ()),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_move:uav_0",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", ["east"], None, SenseRequest.NONE, None, ()),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_move:uav_0",
+        ),
+        (
+            JointAction(("not-an-action", UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()))),  # type: ignore[arg-type]
+            "invalid_action_record",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction("", Move.STAY, None, SenseRequest.NONE, None, ()),
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_uav_id",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction(["uav_0"], Move.STAY, None, SenseRequest.NONE, None, ()),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_uav_id",
+        ),
+        (JointAction(["uav_0", "uav_1"]), "invalid_action_container"),  # type: ignore[arg-type]
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", Move.STAY, None, SenseRequest.NONE, None, "packet"),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_upload:uav_0",
+        ),
+        (
+            JointAction(
+                (
+                    UAVAction("uav_0", Move.STAY, None, SenseRequest.NONE, None, ("packet", 3)),  # type: ignore[arg-type]
+                    UAVAction("uav_1", Move.STAY, None, SenseRequest.NONE, None, ()),
+                )
+            ),
+            "invalid_upload:uav_0",
+        ),
+    ]
+    for action, marker in samples:
+        before = env.motion_trace
+        reasons = env.check_action(action)
+        assert marker in reasons
+        with pytest.raises(IllegalActionError) as caught:
+            env.step(action)
+        assert marker in caught.value.reasons
+        assert env.motion_trace == before
+        assert env._step == 0  # noqa: SLF001
+        assert env._closed is False and env._ready is True  # noqa: SLF001
+
+
+def test_none_sense_is_accepted_and_named_sense_is_unsupported() -> None:
+    env = GridMaritimeEnv(scenario())
+    env.reset()
+    assert env.check_action(joint(Move.STAY, Move.STAY, sense=SenseRequest.NONE)) == ()
+    with pytest.raises(IllegalActionError) as caught:
+        env.step(joint(Move.STAY, Move.STAY, sense=SenseRequest.WIND))
+    assert "unsupported_sense:uav_0:wind" in caught.value.reasons
+    assert cells(env)["uav_0"] == GridCoord(1, 1)
+
+
+def test_joint_action_order_does_not_change_targets() -> None:
+    ordered = joint(Move.EAST, Move.SOUTH)
+    swapped = JointAction((ordered.actions[1], ordered.actions[0]))
+    env = GridMaritimeEnv(scenario())
+    env.reset(seed=1)
+    control = GridMaritimeEnv(scenario())
+    control.reset(seed=1)
+    left = env.step(ordered)
+    right = control.step(swapped)
+    assert cells(env) == cells(control)
+    assert left.view.belief.step == right.view.belief.step == 1
+
+
+def test_rejected_action_then_legal_matches_control() -> None:
+    env = GridMaritimeEnv(scenario())
+    env.reset(seed=3)
+    control = GridMaritimeEnv(scenario())
+    control.reset(seed=3)
+    before = env.motion_trace
+    batteries = tuple(uav.battery for uav in before[-1])
+    bad = JointAction(
+        (
+            UAVAction("uav_0", Move.EAST, None, None, None, ()),  # type: ignore[arg-type]
+            UAVAction("uav_1", "stay", None, SenseRequest.NONE, None, ()),  # type: ignore[arg-type]
+        )
+    )
+    with pytest.raises(IllegalActionError):
+        env.step(bad)
+    assert env.motion_trace == before
+    assert tuple(uav.battery for uav in env.motion_trace[-1]) == batteries
+    legal = joint(Move.EAST, Move.SOUTH)
+    got = env.step(legal)
+    expected = control.step(legal)
+    assert cells(env) == cells(control)
+    assert got.view.belief.step == expected.view.belief.step
+    assert got.truncated == expected.truncated
+    assert env.motion_trace == control.motion_trace
+
+
+def test_closed_episode_and_outer_type_keep_their_errors() -> None:
+    env = GridMaritimeEnv(scenario(max_motion_steps=1))
+    with pytest.raises(EpisodeClosedError):
+        env.check_action(joint(Move.STAY, Move.STAY))
+    env.reset()
+    env.step(joint(Move.STAY, Move.STAY))
+    with pytest.raises(EpisodeClosedError):
+        env.step(joint(Move.STAY, Move.STAY))
+    fresh = GridMaritimeEnv(scenario())
+    fresh.reset()
+    with pytest.raises(TypeError):
+        fresh.check_action("stay")  # type: ignore[arg-type]

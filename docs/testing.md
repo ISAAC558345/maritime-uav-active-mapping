@@ -15,7 +15,11 @@ The verification run used `.venv\Scripts\python -m pytest` on Python 3.13. Gener
 ## Covered motion behavior
 
 - Five moves, four boundaries, and configured blocked cells.
+- Grid coordinates reject booleans, floats, and numeric strings in YAML and in direct `GridCoord` construction before bounds or route-distance checks.
+- Candidate routes must stay four-connected and off blocked cells. The `motion_debug.yaml` refresh route `1→4→5→6→2` still loads.
 - Duplicate, missing, unknown, and wrong-count vehicle actions.
+- Malformed move, sense, id, container, and upload values return stable reasons instead of a type error. `SenseRequest.NONE` is accepted. A named sense enum is `unsupported_sense`.
+- Joint-action entry order does not change the committed cells. A rejected action leaves the episode unchanged, and the next legal action matches a control environment.
 - Same target, cell swap, and entering a cell where the other vehicle stays.
 - A simultaneous move and a follow into a cell the other vehicle leaves.
 - Rejection leaves step, positions, battery, and the motion trace unchanged.
