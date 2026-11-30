@@ -58,6 +58,8 @@ class PacketLocation(Enum):
     AT_BUOY = "at_buoy"
     IN_UAV_CACHE = "in_uav_cache"
     AT_SHORE_BASE = "at_shore_base"
+    EXPIRED = "expired"
+    LOST = "lost"
 
 
 class ObservationSource(Enum):
@@ -89,6 +91,7 @@ class FailureKind(Enum):
     DEADLINE = "deadline"
     RETURN_HOME = "return_home"
     INVALID_ACTION = "invalid_action"
+    FLIGHT_FAILURE = "flight_failure"
 
 
 class BudgetStatus(Enum):
@@ -287,8 +290,12 @@ class Observation:
     id; a later measurement of the same subject gets a new id. ``subject_id``
     identifies the map item and uses ``format_cell_subject``,
     ``format_buoy_subject``, or ``format_link_subject``. ``step`` is the
-    decision index used for alignment. ``time_s`` stays ``None`` until a step
-    duration is configured.
+    decision index of the action that produced the measurement. ``time_s`` is
+    the physical sampling time when a clock exists. ``observer_cell`` is the
+    known cell of the observer. Link measurements also name the direction and
+    both endpoints. A shore endpoint uses those fields and does not invent a
+    buoy id. ``LinkEndpoint`` remains the buoy-to-peer subject used by
+    ``format_link_subject``.
     """
 
     observation_id: str
@@ -299,6 +306,12 @@ class Observation:
     subject_id: str
     layer: MapLayerKind
     value: tuple[float, ...]
+    observer_cell: GridCoord | None = None
+    link_direction: str | None = None
+    transmitter_kind: str | None = None
+    transmitter_id: str | None = None
+    receiver_kind: str | None = None
+    receiver_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,6 +527,11 @@ class EnvironmentStep:
     stopped at its own step budget. A motion-test step limit sets ``truncated``
     and leaves ``terminated`` false; it is neither flight failure nor mission
     success. Illegal actions are raised and do not produce a step.
+
+    ``failure`` keeps the first flight-failure event so existing readers still
+    see one value. ``failures`` lists every flight failure in that same step.
+    ``delivered_bits`` counts raw bits that reached the shore on time. The
+    reward is the importance-weighted sum of those bits.
     """
 
     view: DecisionView
@@ -522,6 +540,8 @@ class EnvironmentStep:
     terminated: bool
     truncated: bool
     failure: FailureInfo | None
+    failures: tuple[FailureInfo, ...] = ()
+    delivered_bits: int = 0
 
 
 @dataclass(frozen=True, slots=True)

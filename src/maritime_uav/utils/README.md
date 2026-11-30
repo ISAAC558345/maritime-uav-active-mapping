@@ -1,6 +1,6 @@
 # Utilities
 
-This directory is reserved for episode identifiers, seeding, and configuration merging. It is not an importable package until an implementation adds `__init__.py`. Motion files are loaded by `maritime_uav.envs.load_motion_scenario`, and physical files by `load_physical_scenario`. A merger for the full config stack is not implemented. The named physical random streams live in `maritime_uav.physics.random`.
+This directory is reserved for episode identifiers, seeding, and configuration merging. It is not an importable package until an implementation adds `__init__.py`. Motion files are loaded by `maritime_uav.envs.load_motion_scenario`, physical files by `load_physical_scenario`, and mission files by `load_mission_scenario`. A merger for the full config stack is not implemented. The named physical random streams live in `maritime_uav.physics.random`.
 
 Observation subject ids already have a fixed format in `maritime_uav.core.types`. Observation event ids remain opaque unique strings assigned by the future sensing code.
 

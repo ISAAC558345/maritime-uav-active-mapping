@@ -8,7 +8,7 @@
 
 ## 当前状态
 
-**二维栅格运动和物理模型已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。感知、数据包交付、建图、需求预测、世界模型、信念搜索和学习算法都尚未实现。
+**二维栅格运动、物理模型，以及分阶段感知和交付已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。建图、需求预测、世界模型、信念搜索和学习算法都尚未实现。
 
 公开仓库：https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -22,9 +22,10 @@ py -3.13 -m venv .venv
 .venv\Scripts\python -m pytest -q
 .venv\Scripts\python scripts\run_motion_check.py
 .venv\Scripts\python scripts\run_physical_check.py
+.venv\Scripts\python scripts\run_mission_check.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `54 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。两者都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `66 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。
 
 ## 运动规则
 
@@ -40,9 +41,9 @@ py -3.13 -m venv .venv
 
 若没有上述冲突，一架可以进入另一架在同一步离开的格子。这是离散格点规则，不是连续间隔或飞行安全证明。
 
-本阶段会拒绝感知、导频、任务服务和上传请求，不会把它们悄悄忽略。运动步数上限使 `EnvironmentStep.truncated` 为真，同时 `terminated` 仍为假；这既不是飞行失败，也不是任务成功。到达岸基站所在格不会结束任务，也不算着陆。截断之后，或第一次 `reset` 之前，再调用 `step` 会抛出 `EpisodeClosedError`。
+栅格模式和物理模式会拒绝感知、导频、任务服务和上传请求，不会把它们悄悄忽略。任务模式接受仍在执行任务的无人机填写这些字段。运动步数上限使 `EnvironmentStep.truncated` 为真，同时 `terminated` 仍为假；这既不是飞行失败，也不是任务成功。到达岸基站所在格不会结束任务，也不算着陆。截断之后，或第一次 `reset` 之前，再调用 `step` 会抛出 `EpisodeClosedError`。
 
-两种模式里的 `battery_placeholder` 都是原样传递的占位记号，不是焦耳账本。`configs/scenarios/motion_debug.yaml` 是起飞后的运动测试快照：两机位于同一区域的不同格子，不表示允许从两个基地起飞。`configs/scenarios/small_grid.yaml` 仍只是路线示意，不是运行入口。物理参数写在 `physical_debug.yaml`，公式和校准状态见 [docs/physics.md](docs/physics.md)。`configs/base.yaml` 中尚未确定的研究参数仍为空。
+两种模式里的 `battery_placeholder` 都是原样传递的占位记号，不是焦耳账本。`configs/scenarios/motion_debug.yaml` 是起飞后的运动测试快照：两机位于同一区域的不同格子，不表示允许从两个基地起飞。`configs/scenarios/small_grid.yaml` 仍只是路线示意，不是运行入口。物理参数写在 `physical_debug.yaml`，公式和校准状态见 [docs/physics.md](docs/physics.md)。任务时隙、传感器噪声、比特率和 SNR 门限写在 `mission_debug.yaml`。`configs/base.yaml` 中尚未确定的研究参数仍为空。
 
 ## 核心流程
 
@@ -63,6 +64,7 @@ py -3.13 -m venv .venv
 
 - `GridMaritimeEnv` 中的确定性双机栅格运动，包括重置、同步步进、联合拒绝、坐标与路线校验，以及运动测试截断。
 - `PhysicalMaritimeEnv` 和 `load_physical_scenario`：同样的离散运动，再加上风场、浮标、推进能耗、空速限制和有向链路。
+- `PhasedMissionEnv` 和 `load_mission_scenario`：观测、导频时间、采集、缓存所有权、岸站回传、截止期，以及整步飞行失败。
 - 地图、需求、世界模型、搜索和学习模块的契约仍然保留，这些类会以 `NotImplementedError` 拒绝调用。
 - 区分已确认设定、调试场景和未填写研究参数的配置模板。
 
@@ -70,8 +72,7 @@ py -3.13 -m venv .venv
 
 ## 尚未实现
 
-- 实际感知、导频、数据收取和交付。收益为 0，因为没有比特送达岸基站。物理模式只为这些阶段预留时间。
-- GP–Kalman 与 EKF 更新、需求计算和生成模型。
+- GP–Kalman 与 EKF 更新、需求计算和生成模型。任务观测会返回给调用者，但不会写入后验。
 - 风险评估、返航概率和连续安全间隔。任务风险阈值保留为 `not_assessed`。
 - POMCPOW 搜索、HGT 编码器、MLP 价值头和 PPO 候选策略。
 - 训练、评估、基线与消融实验。
@@ -118,7 +119,7 @@ py -3.13 -m venv .venv
 | --- | --- |
 | `configs/` | 已确认设定、调试建议，以及尚未填写的模型与规划参数。 |
 | `src/maritime_uav/core/` | 共享数据类型与协议。 |
-| `src/maritime_uav/envs/` | 栅格运动和物理环境。 |
+| `src/maritime_uav/envs/` | 栅格运动、物理环境和分阶段任务。 |
 | `src/maritime_uav/physics/` | 坐标、风场、浮标、旋翼功率和链路。 |
 | `src/maritime_uav/sensing/` | 未来的分阶段通感记录。目前只有说明。 |
 | `src/maritime_uav/mapping/` | 风场和链路的 GP–Kalman，浮标位置的 EKF。目前只有骨架。 |
@@ -130,11 +131,11 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/safety/` | 风险、返航和资源约束。目前只有骨架。 |
 | `src/maritime_uav/runners/` | 未来的交互、训练和评估组织。 |
 | `src/maritime_uav/utils/` | 未来的编号、随机种子和配置合并。 |
-| `scripts/` | 无界面的运动检查和物理检查。 |
-| `tests/` | 运动和物理验收测试。后续研究行为尚未测试。 |
+| `scripts/` | 无界面的运动检查、物理检查和任务检查。 |
+| `tests/` | 运动、物理和任务交付验收测试。建图、搜索和学习尚未测试。 |
 | `docs/` | 架构、接口、假设、测试、参考资料和许可。 |
 
-`physics/` 可以导入。`sensing/`、`runners/` 和 `utils/` 目前只有说明，还不是可导入的包。
+`physics/` 和 `sensing/` 可以导入。`runners/` 和 `utils/` 目前只有说明，还不是可导入的包。
 
 ## 依赖设计
 
@@ -148,15 +149,15 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 
 导入路径不会加载 PyTorch，也没有锁文件。参考仓库中的历史版本不会照搬，说明见 [docs/references.md](docs/references.md)。
 
-`load_motion_scenario` 和 `load_physical_scenario` 各自读取一个场景文件。按基础配置、场景、模型、规划器顺序做深度合并的加载器仍未实现。匹配 `configs/local*.yaml` 的本地覆盖文件不进入版本控制。
+`load_motion_scenario`、`load_physical_scenario` 和 `load_mission_scenario` 各自读取一个场景文件。按基础配置、场景、模型、规划器顺序做深度合并的加载器仍未实现。匹配 `configs/local*.yaml` 的本地覆盖文件不进入版本控制。
 
 ## 后续开发顺序
 
-第 1 步和第 2 步已经实现。第 3 至第 10 步尚未实现。
+第 1、2、3 步已经实现。第 4 至第 10 步尚未实现。
 
 1. 二维栅格环境。已实现，并包含坐标、路线和联合动作检查。
 2. 动态环境与物理模型。已按 [docs/physics.md](docs/physics.md) 中的验收模型实现。
-3. 分阶段通感与数据交付。
+3. 分阶段通感与数据交付。已在 `PhasedMissionEnv` 中实现。调试路径在第 0 步采集，第 1 步交付。
 4. 概率地图、老化及共享。
 5. 未来区域信息需求预测。
 6. 可采样世界模型。

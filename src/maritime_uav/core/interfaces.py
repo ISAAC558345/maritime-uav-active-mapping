@@ -1,11 +1,11 @@
 """Module contracts.
 
 These protocols are the shared signatures. The decision index is ``step``.
-Physical mode also reports ``DecisionView.time_s``. Map filtering, demand,
-world-model search, proposals, and learning still raise
-``NotImplementedError``. One committed mission step reserves movement,
-sensing, and communication in ``PHASE_ORDER``. The physical mode advances the
-clock and propulsion for all three phases. It does not yet sense or deliver.
+Physical and mission modes also report ``DecisionView.time_s``. Map filtering,
+demand, world-model search, proposals, and learning still raise
+``NotImplementedError``. One committed step uses ``PHASE_ORDER``. Physical
+mode reserves sensing and communication. Mission mode fills those phases with
+measurements, collection, and delivery.
 """
 
 from __future__ import annotations

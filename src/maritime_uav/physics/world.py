@@ -211,6 +211,59 @@ class PhysicalWorld:
             )
         return tuple(reports)
 
+    def measure_one(
+        self,
+        motion: ResolvedMotion,
+        direction: str,
+        remote_id: str,
+    ) -> LinkDiagnostic:
+        """One requested link at the current clock. Does not advance time."""
+
+        uav_xyz = self.uav_xyz(motion.end)
+        cell_index = self.cell_index(motion.end)
+        if direction == "buoy_to_uav":
+            buoy = next((item for item in self.buoys if item.buoy_id == remote_id), None)
+            if buoy is None:
+                raise PhysicalStateError(f"missing buoy {remote_id}")
+            anchor_xyz = (buoy.anchor_x_m, buoy.anchor_y_m, buoy.antenna_height_m)
+            return propagation(
+                direction="buoy_to_uav",
+                transmitter=LinkEnd("buoy", buoy.buoy_id),
+                receiver=LinkEnd("uav", motion.uav_id),
+                uav_id=motion.uav_id,
+                uav_cell=motion.end,
+                time_s=self.time_s,
+                tx_xyz=buoy.position_m(),
+                rx_xyz=uav_xyz,
+                tx_aim_xyz=None,
+                rx_aim_xyz=anchor_xyz,
+                residual_db=self._residual("buoy_to_uav", buoy.buoy_id, cell_index),
+                link=self.buoy_link,
+                min_distance_m=self.min_distance_m,
+                max_distance_m=self.max_distance_m,
+            )
+        if direction == "uav_to_shore":
+            if remote_id != SHORE_BASE_ID:
+                raise PhysicalStateError(f"missing shore endpoint {remote_id}")
+            shore_xyz = self.shore_xyz()
+            return propagation(
+                direction="uav_to_shore",
+                transmitter=LinkEnd("uav", motion.uav_id),
+                receiver=LinkEnd("shore", SHORE_BASE_ID),
+                uav_id=motion.uav_id,
+                uav_cell=motion.end,
+                time_s=self.time_s,
+                tx_xyz=uav_xyz,
+                rx_xyz=shore_xyz,
+                tx_aim_xyz=shore_xyz,
+                rx_aim_xyz=None,
+                residual_db=self._residual("uav_to_shore", SHORE_BASE_ID, cell_index),
+                link=self.shore_link,
+                min_distance_m=self.min_distance_m,
+                max_distance_m=self.max_distance_m,
+            )
+        raise PhysicalStateError(f"unknown link direction {direction}")
+
     def snapshot(self) -> PhysicalSnapshot:
         tokens: list[tuple[str, tuple[int, int, int]]] = [
             ("wind.east", generator_token(self.wind.east_generator)),

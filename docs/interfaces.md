@@ -59,7 +59,7 @@ Covariance layout, once a filter exists:
 
 Those widths are the planned record shape, not fitted noise parameters.
 
-Packet ownership is one record in the task inventory. `UAVState.cache` repeats ids and does not carry a second copy of the packet. A cached id is consistent only when the packet location is `in_uav_cache` and the holder is that UAV. Delivery location is `at_shore_base` with holder `shore_base`.
+Packet ownership is one record in the task inventory. `UAVState.cache` repeats ids and does not carry a second copy of the packet. A cached id is consistent only when the packet location is `in_uav_cache` and the holder is that UAV. Delivery location is `at_shore_base` with holder `shore_base`. `expired` and `lost` are terminal inventory states and are not cache ids. A shore endpoint is `transmitter_kind` / `receiver_kind` on the observation or communication event. It does not reuse `LinkEndpoint`, which still names a buoy and a peer.
 
 ## Methods
 
@@ -69,6 +69,8 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Commits one simultaneous move when the action is legal. Reward is 0. `truncated` marks the debug step budget. Illegal actions raise `IllegalActionError` and do not advance time. |
 | `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Checks the action container and entry types before hashing or reading enum values. Malformed entries return stable reasons. Geometry then reports bounds, blocked cells, and joint conflicts. Nothing is stepped. Physical mode uses this same check. It is not a flight-safety check and it does not see the wind. |
 | `PhysicalMaritimeEnv.step` | `JointAction`. | `EnvironmentStep`. | After geometry succeeds, a copy of the physical state is advanced through move, sense, and communicate. A finite airspeed above the cap raises `PhysicalEnvelopeError` and commits nothing. Overflow or a non-finite airspeed, power, substep joule, phase sum, or cumulative joule total raises `PhysicalStateError` before cells, the clock, the trace, or the random state change. A refused distance does the same. A success adds one decision step and `T_m + T_s + T_c` seconds. |
+| `PhasedMissionEnv.step` | `JointAction` for the vehicles still on the mission. | `EnvironmentStep`. | Uses step `t` for observations and deliveries and returns the view at `t + 1`. `delivered_bits` is the raw on-time total. `reward` is `size_bits * importance` for those packets. `failure` is the first flight failure in scenario order. `failures` lists every flight failure in the step. A finite airspeed breach fails that vehicle and still commits the step. Overflow and unusable geometry raise `PhysicalStateError` and commit nothing. |
+| `PhasedMissionEnv.mission_costs` and `comm_events` | None. | Joules and communication results. | Read the last committed step. They do not advance time and are not fields of `DecisionView`. |
 | `PhysicalMaritimeEnv.propulsion_report` and `link_report` | None. | Ledger and link copies. | Read the last committed diagnostics. They do not advance time and are not part of `DecisionView`. |
 | `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
 | `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
@@ -84,7 +86,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `GraphEncoder.encode` | Belief, resources, demand. | `GraphFeatures`. | Relation encoding, not a covariance write. |
 | `ValueModel.value` | `GraphFeatures`. | Feature score. | Not the delivery reward. |
 
-Concrete classes: `GridMaritimeEnv` implements motion. `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`.
+Concrete classes: `GridMaritimeEnv` implements motion, `PhysicalMaritimeEnv` implements the physical clock, and `PhasedMissionEnv` implements sensing and delivery. `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`.
 
 `PomcpowPlanner` is constructed with a `BeliefMapModel`, a `GenerativeModel`, and a `ProposalPolicy`. That records the search wiring. `plan` does not call them while search is unimplemented, and the environment object is not stored.
 

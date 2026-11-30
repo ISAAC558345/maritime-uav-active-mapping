@@ -1,6 +1,6 @@
 # Testing
 
-`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. Map aging, packet ownership, observation deduplication, search isolation, and risk termination are not covered, because those behaviors are not implemented.
+`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. `tests/test_mission_delivery.py` checks step indexing, on-time reward, ownership, sensor layers, slot gates, whole-step flight failure, and atomic rejection. Map aging, observation fusion, demand, search, and risk probability are not covered.
 
 ## Run
 
@@ -11,12 +11,15 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 python scripts/run_motion_check.py
 python scripts/run_physical_check.py
+python scripts/run_mission_check.py
 git diff --check
 ```
 
 The verification for this physical-model commit used `.venv\Scripts\python` on Python 3.13.5. `pytest -q` reported `54 passed`. `run_motion_check.py` printed the two-step motion snapshot. `run_physical_check.py` was run twice with scenario `physical_debug`, seed 0, and the same actions; the two standard outputs matched. Generated text stays in `outputs/` and is gitignored. No GitHub Actions result is recorded here.
 
-The reset and numeric-validation fix was checked with the same interpreter. `pytest -q` reported `57 passed`. The motion script still printed the two-step snapshot. The physical script was run twice and the two standard outputs matched at 6112 bytes. `git diff --check` reported only the existing CRLF normalization warnings.
+The reset and numeric-validation fix was checked with the same interpreter. `pytest -q` reported `57 passed`. The motion script still printed the two-step snapshot. The physical script was run twice and the two standard outputs matched. `git diff --check` reported only the existing CRLF normalization warnings.
+
+The sensing and delivery commit was checked with the same interpreter. `pytest -q` reported `66 passed`. The motion script still printed the two-step snapshot. The physical script's two captured outputs matched at 3055 bytes. `run_mission_check.py` collected `pkt_a` on step 0 with reward 0 and delivered it on step 1 with reward 200 and 100 raw bits; its two internal runs matched. No GitHub Actions result is recorded here.
 
 ## Covered motion behavior
 
@@ -39,6 +42,15 @@ The reset and numeric-validation fix was checked with the same interpreter. `pyt
 - Same seed, reset, different seeds, action order, diagnostic reads, illegal actions, and buoy-stream changes that do not move the wind stream.
 - Decision views hide wind, buoy offset, residuals, diagnostics, and generators. Reward is 0, belief layers are empty, mission risk is `not_assessed`, and the step budget uses `truncated`.
 
+## Covered mission behavior
+
+- A 100 bit packet with importance 2 and `deadline_step` 1 yields reward 0 on the collection step and reward 200 with 100 raw bits when it reaches shore on step 1. The returned view is step 2. Repeating the upload is rejected. Missing that delivery expires the packet.
+- Two vehicles cannot claim one buoy packet, a vehicle cannot upload another vehicle's cache, and a packet cannot be collected and uploaded in the same step. Cache ids match the inventory after collection, channel failure, delivery, expiry, and loss.
+- Wind, radar, and pilot measurements produce only their own layer. Uncovered and geometrically degenerate buoys produce no radar observation. Observation noise does not move the environment streams.
+- `100 bit / 100 bit/s` occupies 1 second. The tests cover an exact fit, a short slot, both sides of the SNR gate, insufficient buoy energy, transmission with a failed reception, and a link outside the service interval. Changing packet length, the pilot, or action order does not change the hidden physical state.
+- One vehicle can record a provisional upload and then breach the airspeed cap in the same step. That upload is voided, its old cache is lost, the packet it tried to collect stays at the buoy, and an earlier shore delivery remains. The other vehicle delivers and can continue. Both vehicles failing terminates the mission. A channel failure does not.
+- The same seed and actions match. A rejected reset, an illegal action, and a non-finite power leave the clock, positions, ledger, inventory, trace, and random state unchanged.
+
 ## Later behavior
 
-Ownership, delivery credit, observation identity, map aging, branch isolation, and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for a null research parameter in `configs/base.yaml`.
+Map aging, observation fusion, branch isolation, and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for a null research parameter in `configs/base.yaml`.
