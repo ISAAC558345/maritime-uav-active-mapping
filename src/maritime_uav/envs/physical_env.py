@@ -8,6 +8,7 @@ an action mask on the decision view.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 from maritime_uav.core.types import (
@@ -108,9 +109,12 @@ class PhysicalMaritimeEnv(GridMaritimeEnv):
         chosen = self._scenario.seed if seed is None else seed
         if type(chosen) is not int:
             raise TypeError("seed must be an int")
-        super().reset(seed=chosen)
-        self._world = build_world(self.physical, chosen)
+        # Build the replacement world before touching the committed grid,
+        # clock, ledger, or streams. A rejected seed leaves that snapshot.
+        world = build_world(self.physical, chosen)
         zeros = _zero_energy(self._scenario.uav_ids)
+        super().reset(seed=chosen)
+        self._world = world
         self._last_energy = zeros
         self._cumulative_energy = zeros
         self._links = ()
@@ -129,10 +133,12 @@ class PhysicalMaritimeEnv(GridMaritimeEnv):
         outcome = _roll(trial, motions, self.physical)
         if outcome.violations:
             raise PhysicalEnvelopeError(outcome.violations)
+        updated = _add_energy(self._cumulative_energy, outcome.energy)
+        _require_samples_finite("cumulative energy", updated)
         self._apply_accepted_motion(action)
         self._world = trial
         self._last_energy = outcome.energy
-        self._cumulative_energy = _add_energy(self._cumulative_energy, outcome.energy)
+        self._cumulative_energy = updated
         self._links = outcome.links
         truncated = self._step >= self._scenario.max_motion_steps
         self._closed = truncated
@@ -230,6 +236,7 @@ def _roll(
                 _east, _north, speed = relative_airspeed(
                     ground_east, ground_north, wind_east, wind_north
                 )
+                _require_finite(f"airspeed:{motion.uav_id}", speed)
                 if speed > scenario.max_airspeed_mps:
                     violations.append(
                         EnvelopeEvent(
@@ -241,19 +248,30 @@ def _roll(
                         )
                     )
                     continue
-                power = rotor_power_w(speed, scenario.rotor)
-                if power != power:
-                    raise PhysicalStateError("rotor power is not finite")
-                pending.append((motion.uav_id, power * dt_s))
+                try:
+                    power = rotor_power_w(speed, scenario.rotor)
+                except OverflowError as exc:
+                    raise PhysicalStateError(f"rotor power overflowed: {motion.uav_id}") from exc
+                _require_finite(f"rotor power:{motion.uav_id}", power)
+                try:
+                    joule = power * dt_s
+                except OverflowError as exc:
+                    raise PhysicalStateError(f"substep energy overflowed: {motion.uav_id}") from exc
+                _require_finite(f"substep energy:{motion.uav_id}", joule)
+                pending.append((motion.uav_id, joule))
             if violations:
                 return _Outcome(tuple(violations), (), ())
             for uav_id, joule in pending:
-                buckets[uav_id][_PHASE_INDEX[phase]] += joule
+                phase_index = _PHASE_INDEX[phase]
+                updated_phase = buckets[uav_id][phase_index] + joule
+                _require_finite(f"phase energy:{uav_id}:{phase}", updated_phase)
+                buckets[uav_id][phase_index] = updated_phase
             world.advance(dt_s)
     energy = tuple(
         PropulsionSample(uav_id, parts[0], parts[1], parts[2])
         for uav_id, parts in buckets.items()
     )
+    _require_samples_finite("step energy", energy)
     return _Outcome((), energy, links)
 
 
@@ -275,6 +293,24 @@ def _motions(env: PhysicalMaritimeEnv, action: JointAction) -> tuple[ResolvedMot
             )
         )
     return tuple(resolved)
+
+
+def _require_finite(label: str, value: float) -> None:
+    """Reject NaN, infinities, and overflow results before a commit."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise PhysicalStateError(f"{label} is not finite")
+
+
+def _require_samples_finite(label: str, samples: tuple[PropulsionSample, ...]) -> None:
+    for sample in samples:
+        for name, value in (
+            ("move", sample.move_j),
+            ("sense", sample.sense_j),
+            ("communicate", sample.communicate_j),
+            ("total", sample.total_j),
+        ):
+            _require_finite(f"{label}:{sample.uav_id}:{name}", value)
 
 
 def _zero_energy(uav_ids: tuple[str, str]) -> tuple[PropulsionSample, ...]:

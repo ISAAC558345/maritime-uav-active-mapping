@@ -359,4 +359,3 @@ def build_world(scenario: object, seed: int) -> PhysicalWorld:
         min_distance_m=scenario.link_min_distance_m,
         max_distance_m=scenario.link_max_distance_m,
     )
-

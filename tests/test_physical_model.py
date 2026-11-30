@@ -39,6 +39,7 @@ from maritime_uav.envs.physical_scenario import (
 )
 from maritime_uav.envs.scenario import POST_TAKEOFF_PLACEMENT, MotionScenario
 from maritime_uav.physics.buoys import compress_offset
+from maritime_uav.physics.random import named_generator, seed_entropy
 from maritime_uav.physics.coordinates import cell_center_m, cell_of_xy
 from maritime_uav.physics.links import (
     LinkClassParameters,
@@ -723,3 +724,121 @@ def test_physical_debug_file_and_derived_rotor() -> None:
         load_physical_scenario(target)
     assert "physics.space.cell_size_m" in str(caught.value)
     del flagged
+
+
+def test_signed_seed_reset_is_atomic_and_reproducible() -> None:
+    import hashlib
+
+    assert seed_entropy(0) == 0
+    assert seed_entropy(-1) == 2**64 - 1
+    digest = hashlib.sha256(b"maritime_uav.physics:wind.east").digest()
+    spawn = int.from_bytes(digest[:8], "little")
+    kept = np.random.default_rng(np.random.SeedSequence([0, spawn]))
+    assert named_generator(0, "wind.east").random() == kept.random()
+    negative = np.random.default_rng(np.random.SeedSequence([2**64 - 1, spawn]))
+    assert named_generator(-1, "wind.east").random() == negative.random()
+
+    scenario = physical(buoys=(buoy("buoy_a", sigma_m=1.0),))
+    left = PhysicalMaritimeEnv(scenario)
+    right = PhysicalMaritimeEnv(scenario)
+    left.reset(seed=-1)
+    right.reset(seed=-1)
+    left.step(joint(Move.EAST, Move.STAY))
+    right.step(joint(Move.EAST, Move.STAY))
+    assert left.debug_snapshot() == right.debug_snapshot()
+    other = PhysicalMaritimeEnv(scenario)
+    other.reset(seed=-2)
+    other.step(joint(Move.EAST, Move.STAY))
+    assert left.debug_snapshot().hidden.rng_tokens != other.debug_snapshot().hidden.rng_tokens
+
+    busy = PhysicalMaritimeEnv(scenario)
+    busy.reset(seed=4)
+    busy.step(joint(Move.EAST, Move.STAY))
+    before = busy.debug_snapshot()
+    control = PhysicalMaritimeEnv(scenario)
+    control.reset(seed=4)
+    control.step(joint(Move.EAST, Move.STAY))
+    with pytest.raises(TypeError):
+        busy.reset(seed=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        busy.reset(seed=1.5)  # type: ignore[arg-type]
+    assert busy.debug_snapshot() == before
+    busy.step(joint(Move.STAY, Move.STAY))
+    control.step(joint(Move.STAY, Move.STAY))
+    assert busy.debug_snapshot() == control.debug_snapshot()
+
+    busy.reset(seed=-7)
+    fresh = PhysicalMaritimeEnv(scenario)
+    fresh.reset(seed=-7)
+    cleared = busy.debug_snapshot()
+    assert cleared == fresh.debug_snapshot()
+    assert cleared.step == 0
+    assert cleared.time_s == 0.0
+    assert cleared.links == ()
+    assert all(item.total_j == 0.0 for item in cleared.cumulative_energy)
+
+
+def test_nonfinite_energy_is_rejected_before_commit() -> None:
+    cells = tuple(
+        (GridCoord(row, col), 1.0e200 if (row, col) == (1, 2) else 0.0, 0.0)
+        for row in range(3)
+        for col in range(3)
+    )
+    extreme = physical(
+        max_airspeed_mps=1.0e300,
+        prescribed_wind=cells,
+        buoys=(buoy("buoy_a", sigma_m=0.0),),
+    )
+    env = PhysicalMaritimeEnv(extreme)
+    control = PhysicalMaritimeEnv(extreme)
+    env.reset(seed=0)
+    control.reset(seed=0)
+    before = env.debug_snapshot()
+    with pytest.raises(PhysicalStateError):
+        env.step(joint(Move.EAST, Move.STAY))
+    assert env.debug_snapshot() == before
+    env.step(joint(Move.STAY, Move.STAY))
+    control.step(joint(Move.STAY, Move.STAY))
+    assert env.debug_snapshot() == control.debug_snapshot()
+
+    huge = RotorParameters(5.0e307, 5.0e307, 100.0, 5.0, 0.6, 1.2, 0.05, 0.5)
+    accumulating = physical(
+        motion=motion(max_motion_steps=6),
+        rotor=huge,
+        ground_speed_mps=100.0,
+        sense_duration_s=0.0,
+        communicate_duration_s=0.0,
+        max_physics_dt_s=1.0,
+        max_airspeed_mps=1.0e6,
+        wind_sigma_mps=0.0,
+        buoys=(buoy("buoy_a", sigma_m=0.0),),
+    )
+    overflowing = PhysicalMaritimeEnv(accumulating)
+    stopped = PhysicalMaritimeEnv(accumulating)
+    overflowing.reset(seed=1)
+    stopped.reset(seed=1)
+    overflowing.step(joint(Move.STAY, Move.STAY))
+    stopped.step(joint(Move.STAY, Move.STAY))
+    finite = overflowing.debug_snapshot()
+    assert math.isfinite(finite.cumulative_energy[0].total_j)
+    with pytest.raises(PhysicalStateError):
+        overflowing.step(joint(Move.STAY, Move.STAY))
+    assert overflowing.debug_snapshot() == stopped.debug_snapshot()
+    with pytest.raises(PhysicalStateError):
+        overflowing.step(joint(Move.EAST, Move.STAY))
+    with pytest.raises(PhysicalStateError):
+        stopped.step(joint(Move.EAST, Move.STAY))
+    assert overflowing.debug_snapshot() == stopped.debug_snapshot()
+
+
+def test_mission_risk_limit_must_be_finite_before_comparison(tmp_path: Path) -> None:
+    source = (ROOT / "configs" / "scenarios" / "physical_debug.yaml").read_text(encoding="utf-8")
+    for token in (".nan", ".inf", "-.inf", "true"):
+        text = source.replace("mission_risk_limit: 0.01", f"mission_risk_limit: {token}", 1)
+        path = tmp_path / f"risk_{token.strip('.').replace('-', 'neg')}.yaml"
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(PhysicalConfigError) as caught:
+            load_physical_scenario(path)
+        assert "finite" in str(caught.value)
+    loaded = load_physical_scenario(ROOT / "configs" / "scenarios" / "physical_debug.yaml")
+    assert loaded.survivor_conditional_risk_limit is None
