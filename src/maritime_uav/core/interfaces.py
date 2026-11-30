@@ -1,11 +1,11 @@
 """Module contracts.
 
-These protocols are the shared signatures. Time is the integer decision index
-``step``. The live grid environment implements motion only. Map filtering,
-demand, world-model search, proposals, and learning still raise
-``NotImplementedError``. One committed mission step will eventually apply
-movement, sensing, and communication in ``PHASE_ORDER``; step 1 applies only
-the move.
+These protocols are the shared signatures. The decision index is ``step``.
+Physical mode also reports ``DecisionView.time_s``. Map filtering, demand,
+world-model search, proposals, and learning still raise
+``NotImplementedError``. One committed mission step reserves movement,
+sensing, and communication in ``PHASE_ORDER``. The physical mode advances the
+clock and propulsion for all three phases. It does not yet sense or deliver.
 """
 
 from __future__ import annotations

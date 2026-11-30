@@ -1,9 +1,10 @@
 """Task-driven active mapping and cooperative planning for maritime UAVs.
 
-Step 1 provides deterministic two-UAV grid motion. Later stages are not
-implemented. Importing this package does not load a deep-learning framework.
+Grid motion and the physical mode are implemented. Sensing, delivery, mapping,
+search, and learning are not. Importing this package does not load a
+deep-learning framework.
 """
 
 __version__ = "0.0.0"
 
-STATUS = "grid-motion"
+STATUS = "physical-model"

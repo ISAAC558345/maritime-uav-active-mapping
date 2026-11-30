@@ -117,22 +117,24 @@ class GridMaritimeEnv:
             raise TypeError("action must be a JointAction")
         return self._reasons(action)
 
+    @property
+    def mode(self) -> str:
+        return "grid_motion"
+
+    def decision_view(self) -> DecisionView:
+        """Return the current public view without advancing the episode."""
+
+        if not self._ready:
+            raise EpisodeClosedError("Call reset before reading the decision view.")
+        return self._view()
+
     def step(self, action: JointAction) -> EnvironmentStep:
         """Commit one simultaneous joint move, or reject it unchanged."""
 
         reasons = self.check_action(action)
         if reasons:
             raise IllegalActionError(reasons)
-        starts = {uav.uav_id: uav.cell for uav in self._uavs}
-        targets = {
-            item.uav_id: _destination(starts[item.uav_id], item.move)
-            for item in action.actions
-        }
-        self._uavs = tuple(
-            replace(uav, cell=targets[uav.uav_id]) for uav in self._uavs
-        )
-        self._step += 1
-        self._trace = self._trace + (self._uavs,)
+        self._apply_accepted_motion(action)
         truncated = self._step >= self._scenario.max_motion_steps
         self._closed = truncated
         return EnvironmentStep(
@@ -143,6 +145,18 @@ class GridMaritimeEnv:
             truncated=truncated,
             failure=None,
         )
+
+    def _apply_accepted_motion(self, action: JointAction) -> None:
+        starts = {uav.uav_id: uav.cell for uav in self._uavs}
+        targets = {
+            item.uav_id: _destination(starts[item.uav_id], item.move)
+            for item in action.actions
+        }
+        self._uavs = tuple(
+            replace(uav, cell=targets[uav.uav_id]) for uav in self._uavs
+        )
+        self._step += 1
+        self._trace = self._trace + (self._uavs,)
 
     def _require_open(self) -> None:
         if not self._ready or self._closed:

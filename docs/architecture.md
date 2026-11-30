@@ -1,6 +1,6 @@
 # Architecture
 
-The research loop below is the intended system. Discrete two-UAV grid motion is implemented. Map filtering, sensing, communication, search, and learning are not. This document is not a report of an experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion and the physical environment model are implemented. Map filtering, sensing, packet delivery, search, and learning are not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -23,19 +23,19 @@ flowchart TD
 
 | Module | Planned method | Boundary |
 | --- | --- | --- |
-| `envs` | Discrete two-UAV motion: reset, simultaneous four-connected steps, and joint rejection. | Does not sense, communicate, or assess risk. |
+| `envs` | `GridMaritimeEnv` for discrete motion, and `PhysicalMaritimeEnv` for the same motion plus a shared physical clock. | Neither mode senses, delivers packets, or assesses risk. |
 | `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Not implemented. Will own the posterior covariance. |
 | `demand` | Explicit calculation from candidate routes and visit counts. | Forecasts need. It does not emit a cell-visit reward. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
-| `world_models` | Explicit physics and statistics. | Samples branch transitions, observations, and delivery consequences. |
+| `world_models` | Explicit physics and statistics. | Not implemented. The live physical model is not yet a search branch. |
 | `planners` | POMCPOW-style weighted particle belief search. | Commits the joint action from the shared decision view. |
 | `safety` | Mission risk, survivor-conditional risk, return, battery, and deadlines. | Not implemented. The motion environment does not treat a retained risk limit as a safety clearance. |
 | `runners` | Live interaction, training, and evaluation. | Not present yet. Notes are in `src/maritime_uav/runners/README.md`. |
 
 ## How the pieces call each other
 
-A future runner owns the live `GridMaritimeEnv` and its private random generator.
+A future runner owns either `GridMaritimeEnv` or `PhysicalMaritimeEnv` and that environment's private random streams. The physical runner may read propulsion and link reports. A planner receives only the decision view.
 
 1. `reset` or `step` returns a `DecisionView`: shared `BeliefState`, reported `TaskResourceState`, and `RiskBudget`.
 2. `RouteDemandPredictor.predict` reads that view and returns regional demand.
@@ -62,14 +62,14 @@ HGT encoding, when it exists, reads the belief, reported resources, and demand. 
 
 `policies` will depend on `models`. `models` read decision-visible types and do not import a live environment.
 
-`world_models` will depend on `physics` and `sensing` once those packages exist. `envs` will use the same physical and sensing rules for committed steps.
+`world_models` will depend on `physics` and `sensing` when search is implemented. `PhysicalMaritimeEnv` already uses `physics` for a committed step. Sensing is still notes only.
 
 `core` depends only on the Python standard library. No module imports PyTorch.
 
 ## Configuration layout
 
-Templates distinguish confirmed research settings, motion-debug snapshots, and unset physical or algorithm parameters. `load_motion_scenario` reads one motion file. The full merge order in `configs/base.yaml` is still not implemented. `src/maritime_uav/utils/README.md` records that future order.
+Templates distinguish confirmed research settings, debug scenarios, and unset algorithm parameters. `load_motion_scenario` reads one motion file. `load_physical_scenario` reads one physical file and reuses the motion checks. The full merge order in `configs/base.yaml` is still not implemented. `src/maritime_uav/utils/README.md` records that future order.
 
 ## Development stages
 
-Discrete two-UAV grid motion is implemented. Stages 2 through 10 in the README are not. Motion uses the configured grid and does not invent altitude, noise, cell size, or power. The shore cell in `configs/scenarios/motion_debug.yaml` is a debug snapshot, not the unset physical base parameter in `configs/base.yaml`.
+Steps 1 and 2 are implemented: discrete motion, then the physical clock, wind, buoys, propulsion, local airspeed limit, and directed links. Stages 3 through 10 in the README are not. `configs/base.yaml` still leaves the undetermined research parameters null. Debug numbers in `physical_debug.yaml` do not fill those nulls. The formulas and their calibration status are in [physics.md](physics.md).

@@ -31,4 +31,22 @@ The planned roles in this project are narrower than those repositories: HGT enco
 
 本轮未复制第三方算法源码。
 
-No algorithm file was vendored. `pyproject.toml` only declares future dependencies. Those packages were not installed, and their licenses do not become obligations of copied source because no source was copied. If a later change vendors code or copies a parameter file, the license, version, and URL must be recorded in this section before the change is published.
+No algorithm file was vendored. The physical model calls NumPy and PyYAML rather than copying their source. The installed metadata on the verification machine reported:
+
+- NumPy 2.5.5, license expression `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`.
+- PyYAML 6.0.4, license `MIT`.
+- pytest 9.2.0, license `MIT`, development extra only.
+
+PyTorch was not installed. If a later change vendors code or copies a parameter file, the license, version, and URL must be recorded in this section before the change is published.
+
+## 4. Formulas used by the physical model
+
+These entries name the public sources of formulas and numerical examples. They are not a claim that this repository reproduces those papers' experiments, platforms, or parameter fits. Details of what was implemented are in `docs/physics.md`.
+
+- Carl Edward Rasmussen and Christopher K. I. Williams, *Gaussian Processes for Machine Learning*, MIT Press, 2006. The squared-exponential covariance follows equation 4.9. The book text is available from the authors at `https://gaussianprocess.org/gpml/`.
+- Simo Särkkä and Arno Solin, *Applied Stochastic Differential Equations*, Cambridge University Press, 2019. The wind and residual updates use the exact discretization of a linear mean-reverting SDE, the Ornstein–Uhlenbeck transition.
+- Yong Zeng, Jie Xu, and Rui Zhang, "Energy Minimization for Wireless Communication With Rotary-Wing UAV," IEEE Transactions on Wireless Communications, vol. 18, no. 4, pp. 2329–2345, April 2019, DOI `10.1109/TWC.2019.2902559`. Equation (6) is the rotor power. Equation (61) and Table I supply the hover derivation and the literature example inputs. The public preprint consulted for those equation numbers is `https://arxiv.org/abs/1804.02238`.
+- Xinhong Dai, Bin Duo, Xiaojun Yuan, and Marco Di Renzo, "Energy-Efficient UAV Communications in the Presence of Wind: 3D Modeling and Trajectory Design," IEEE Transactions on Wireless Communications, 2023, DOI `10.1109/TWC.2023.3292290`, preprint `https://arxiv.org/abs/2304.06909`. This repository uses only the modelling choice that wind changes relative airspeed. It does not implement that paper's three-dimensional force analysis.
+- ITU-R P.525-5, "Calculation of free-space attenuation," section 2.3, equation (5), for the free-space loss. The implementation bounds the distance and does not add sea reflection.
+- Bohan Li, Jiahao Liu, Junsheng Mu, Pei Xiao, and Sheng Chen, "UAV-Enabled Integrated Sensing and Communication in Maritime Emergency Networks," IEEE Internet of Things Journal, vol. 12, no. 24, 15 December 2025, DOI `10.1109/JIOT.2025.3619130`. Cited as a public maritime UAV system paper. Its fronthaul and emergency-network design are not used.
+- Bohan Li, Min Ye, Haochen Liu, Yongkang Gong, Ning Gao, Jie Nie, Pei Xiao, and Xiuzhen Cheng, "Queue-Aware Graph Reinforcement Learning for UAV-ISAC-Assisted Maritime Data Collection," arXiv:2607.00324v2, section II. Cited for a public discussion of phased maritime UAV operation. The repository keeps its own phase order, shore-base architecture, and delivery objective rather than that preprint's high-altitude platform and queue-weighted objective.
