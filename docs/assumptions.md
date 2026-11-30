@@ -42,7 +42,7 @@ Each consecutive pair shares a side. The same sequences are stored in `configs/s
 
 ## Motion stage
 
-Step 1 counts integer motion steps. Both vehicles commit from the same previous cells. A legal step stays or moves to a side-adjacent cell inside the grid, avoids configured blocked cells, and does not share a target, swap cells, or enter a cell where the other vehicle stays. Entering a cell the other vehicle leaves is allowed. `is_legal_move` does not perform those joint checks.
+Step 1 counts integer motion steps. Both vehicles commit from the same previous cells. A legal step stays or moves to a side-adjacent cell inside the grid, avoids configured blocked cells, and does not share a target, swap cells, or enter a cell where the other vehicle stays. Entering a cell the other vehicle leaves is allowed. `is_legal_move` does not perform those joint checks. Cell coordinates must be real integers before any bound, distance, or set test. A candidate route is rejected when any of its cells is blocked.
 
 The motion-step budget truncates the episode. Truncation is not mission termination, flight failure, or a successful delivery. Reaching the shore cell does not land the vehicle or end the task. The motion snapshot places two vehicles on different cells after a notional takeoff; it is not a second base.
 

@@ -67,7 +67,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | --- | --- | --- | --- |
 | `MaritimeEnvironment.reset` | Optional episode seed. | `DecisionView`. | Seed initializes only the private simulator generator. The view starts at the initial step. |
 | `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Commits one simultaneous move. Motion reward is 0. `truncated` marks the motion-step budget. Illegal actions raise `IllegalActionError` and do not advance time. |
-| `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Reports bounds, blocked cells, and joint conflicts without stepping. It does not certify flight safety. |
+| `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Checks the action container and entry types before hashing or reading enum values. Malformed entries return stable reasons. Geometry then reports bounds, blocked cells, and joint conflicts. Nothing is stepped. This is not a flight-safety check. |
 | `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
 | `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
 | `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |

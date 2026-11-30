@@ -68,7 +68,7 @@ class MotionScenario:
         for uav_id, cell in self.uavs:
             if not isinstance(uav_id, str) or not uav_id:
                 raise MotionConfigError("UAV ids must be non-empty strings")
-            _require_cell("uav", cell)
+            _require_cell(f"uav {uav_id}", cell)
             if not _inside(self, cell):
                 raise MotionConfigError(f"initial cell is outside the grid: {uav_id}")
             ids.append(uav_id)
@@ -95,17 +95,7 @@ class MotionScenario:
             if cell in blocked_set:
                 raise MotionConfigError(f"initial cell is blocked: {uav_id}")
         for route in self.routes:
-            if not route.cells:
-                raise MotionConfigError(f"route {route.route_id} is empty")
-            if not is_legal_route(route.cells):
-                raise MotionConfigError(
-                    f"route {route.route_id} is not four-connected"
-                )
-            for cell in route.cells:
-                if not _inside(self, cell):
-                    raise MotionConfigError(
-                        f"route {route.route_id} leaves the grid"
-                    )
+            _require_route(self, route, blocked_set)
 
     @property
     def uav_ids(self) -> tuple[str, str]:
@@ -154,8 +144,16 @@ def _require_int(name: str, value: object, minimum: int | None = None) -> None:
 
 
 def _require_cell(name: str, value: object) -> None:
+    """Check a cell before bounds, distance, or set lookup.
+
+    Both components must be real Python integers. Booleans, floats, and
+    numeric strings are rejected even when a ``GridCoord`` already exists.
+    """
+
     if not isinstance(value, GridCoord):
         raise MotionConfigError(f"{name} must be a grid cell")
+    _require_int(f"{name}.row", value.row)
+    _require_int(f"{name}.col", value.col)
 
 
 def _inside(scenario: MotionScenario, cell: GridCoord) -> bool:
@@ -176,9 +174,9 @@ def _coord(value: object, name: str) -> GridCoord:
         row, col = value["row"], value["col"]
     else:
         raise MotionConfigError(f"{name} must have row and col")
-    if type(row) is not int or type(col) is not int:
-        raise MotionConfigError(f"{name} row and col must be integers")
-    return GridCoord(row, col)
+    cell = GridCoord(row, col)
+    _require_cell(name, cell)
+    return cell
 
 
 def _uavs(value: object) -> tuple[tuple[str, GridCoord], ...]:
@@ -205,7 +203,9 @@ def _blocked(value: object) -> tuple[GridCoord, ...]:
         return ()
     if not isinstance(value, list):
         raise MotionConfigError("blocked_cells must be a list")
-    return tuple(_coord(item, "blocked_cells") for item in value)
+    return tuple(
+        _coord(item, f"blocked_cells[{index}]") for index, item in enumerate(value)
+    )
 
 
 def _routes(scenario: dict[str, Any]) -> tuple[TaskRoute, ...]:
@@ -216,6 +216,38 @@ def _routes(scenario: dict[str, Any]) -> tuple[TaskRoute, ...]:
         raw = scenario[route_id]
         if not isinstance(raw, list) or not raw:
             raise MotionConfigError(f"{route_id} must be a non-empty list")
-        cells = tuple(_coord(item, route_id) for item in raw)
+        cells = tuple(
+            _coord(item, f"{route_id}[{index}]") for index, item in enumerate(raw)
+        )
         routes.append(TaskRoute(route_id, cells))
     return tuple(routes)
+
+
+def _require_route(
+    scenario: MotionScenario,
+    route: object,
+    blocked_set: set[GridCoord],
+) -> None:
+    if not isinstance(route, TaskRoute):
+        raise MotionConfigError("each route must be a TaskRoute")
+    if type(route.route_id) is not str or not route.route_id:
+        raise MotionConfigError("route id must be a non-empty string")
+    label = f"route {route.route_id}"
+    if not isinstance(route.cells, tuple):
+        raise MotionConfigError(f"{label} cells must be a tuple")
+    if not route.cells:
+        raise MotionConfigError(f"{label} is empty")
+    for index, cell in enumerate(route.cells):
+        _require_cell(f"{label}[{index}]", cell)
+    for cell in route.cells:
+        if not _inside(scenario, cell):
+            raise MotionConfigError(
+                f"{label} leaves the grid at {cell.row},{cell.col}"
+            )
+    if not is_legal_route(route.cells):
+        raise MotionConfigError(f"{label} is not four-connected")
+    for cell in route.cells:
+        if cell in blocked_set:
+            raise MotionConfigError(
+                f"{label} enters blocked cell {cell.row},{cell.col}"
+            )

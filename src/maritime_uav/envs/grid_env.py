@@ -36,6 +36,21 @@ from maritime_uav.core.types import (
 from maritime_uav.envs.errors import EpisodeClosedError, IllegalActionError
 from maritime_uav.envs.scenario import MotionScenario
 
+_STRUCTURAL_REASONS = (
+    "uav_count",
+    "duplicate_uav_id",
+    "unknown_uav_id",
+    "missing_uav_id",
+    "invalid_move",
+    "invalid_action_record",
+    "invalid_action_container",
+    "invalid_uav_id",
+    "invalid_sense",
+    "invalid_task",
+    "invalid_pilot",
+    "invalid_upload",
+)
+
 
 class GridMaritimeEnv:
     """Live discrete grid for two homogeneous UAVs."""
@@ -136,52 +151,71 @@ class GridMaritimeEnv:
     def _reasons(self, action: JointAction) -> tuple[str, ...]:
         reasons: list[str] = []
         expected = self._scenario.uav_ids
+        records = action.actions
+        if not isinstance(records, tuple):
+            return ("invalid_action_container",)
         seen: list[str] = []
-        if len(action.actions) != len(expected):
+        moves: dict[str, Move] = {}
+        if len(records) != len(expected):
             reasons.append(
-                f"uav_count: expected {len(expected)}, got {len(action.actions)}"
+                f"uav_count: expected {len(expected)}, got {len(records)}"
             )
-        for item in action.actions:
+        for item in records:
             if not isinstance(item, UAVAction):
                 reasons.append("invalid_action_record")
                 continue
-            if item.uav_id in seen:
-                reasons.append(f"duplicate_uav_id:{item.uav_id}")
-            seen.append(item.uav_id)
-            if item.uav_id not in expected:
-                reasons.append(f"unknown_uav_id:{item.uav_id}")
-            if item.move not in MOVE_DELTAS:
-                reasons.append(f"invalid_move:{item.uav_id}")
-            if item.sense is not SenseRequest.NONE:
-                reasons.append(f"unsupported_sense:{item.uav_id}:{item.sense.value}")
-            if item.pilot_buoy_id is not None:
-                reasons.append(f"unsupported_pilot:{item.uav_id}")
-            if item.task_packet_id is not None:
-                reasons.append(f"unsupported_task:{item.uav_id}")
-            if item.upload_packet_ids:
-                reasons.append(f"unsupported_upload:{item.uav_id}")
+            uav_id = item.uav_id
+            if type(uav_id) is not str or not uav_id:
+                reasons.append("invalid_uav_id")
+                label = "?"
+                uav_id = ""
+            else:
+                label = uav_id
+                if uav_id in seen:
+                    reasons.append(f"duplicate_uav_id:{uav_id}")
+                seen.append(uav_id)
+                if uav_id not in expected:
+                    reasons.append(f"unknown_uav_id:{uav_id}")
+            move = item.move
+            if not isinstance(move, Move):
+                reasons.append(f"invalid_move:{label}")
+            elif uav_id in expected and uav_id not in moves:
+                moves[uav_id] = move
+            sense = item.sense
+            if not isinstance(sense, SenseRequest):
+                reasons.append(f"invalid_sense:{label}")
+            elif sense is not SenseRequest.NONE:
+                reasons.append(f"unsupported_sense:{label}:{sense.value}")
+            _optional_id(
+                reasons,
+                label,
+                item.task_packet_id,
+                "invalid_task",
+                "unsupported_task",
+            )
+            _optional_id(
+                reasons,
+                label,
+                item.pilot_buoy_id,
+                "invalid_pilot",
+                "unsupported_pilot",
+            )
+            uploads = item.upload_packet_ids
+            if not isinstance(uploads, tuple) or any(
+                type(part) is not str or not part for part in uploads
+            ):
+                reasons.append(f"invalid_upload:{label}")
+            elif uploads:
+                reasons.append(f"unsupported_upload:{label}")
         for uav_id in expected:
             if uav_id not in seen:
                 reasons.append(f"missing_uav_id:{uav_id}")
-        structural = tuple(
-            reason
-            for reason in reasons
-            if reason.startswith(
-                (
-                    "uav_count",
-                    "duplicate_uav_id",
-                    "unknown_uav_id",
-                    "missing_uav_id",
-                    "invalid_move",
-                    "invalid_action_record",
-                )
-            )
-        )
-        if structural:
+        if any(reason.startswith(_STRUCTURAL_REASONS) for reason in reasons):
+            return tuple(reasons)
+        if any(uav_id not in moves for uav_id in expected):
             return tuple(reasons)
 
         starts = {uav.uav_id: uav.cell for uav in self._uavs}
-        moves = {item.uav_id: item.move for item in action.actions}
         targets = {
             uav_id: _destination(starts[uav_id], moves[uav_id]) for uav_id in expected
         }
@@ -236,6 +270,21 @@ class GridMaritimeEnv:
                 survivor_status=BudgetStatus.NOT_CONFIGURED,
             ),
         )
+
+
+def _optional_id(
+    reasons: list[str],
+    label: str,
+    value: object,
+    invalid: str,
+    unsupported: str,
+) -> None:
+    if value is None:
+        return
+    if type(value) is not str or not value:
+        reasons.append(f"{invalid}:{label}")
+        return
+    reasons.append(f"{unsupported}:{label}")
 
 
 def _destination(origin: GridCoord, move: Move) -> GridCoord:
