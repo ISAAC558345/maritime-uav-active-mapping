@@ -3,7 +3,9 @@ schema_version: 1
 project:
   name: maritime-uav-active-mapping
   package: maritime_uav
-  status: scaffolding
+  status: grid_motion
+  grid_motion_implemented: true
+  later_stages_implemented: false
 
 # Settings fixed for the first version. Do not treat debug_suggestions or
 # undetermined as paper results.
@@ -81,6 +83,7 @@ undetermined:
 
 config_composition:
   loader_implemented: false
+  motion_scenario_loader: load_motion_scenario
   order:
     - configs/base.yaml
     - configs/scenarios/<scenario>.yaml

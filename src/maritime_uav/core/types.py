@@ -95,6 +95,7 @@ class BudgetStatus(Enum):
     OPEN = "open"
     EXHAUSTED = "exhausted"
     NOT_CONFIGURED = "not_configured"
+    NOT_ASSESSED = "not_assessed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,8 +373,10 @@ class TaskResourceState:
 class RiskBudget:
     """Mission-risk and survivor-conditional-risk budgets at one decision step.
 
-    The mission limit is the confirmed value 0.01. The survivor threshold is
-    ``None`` until it is configured, and its status is then ``NOT_CONFIGURED``.
+    The mission limit is the confirmed value 0.01. ``NOT_ASSESSED`` means that
+    limit is only retained: no failure probability has been computed, and the
+    record is not a safety clearance. The survivor threshold is ``None`` until
+    configured, and its status is then ``NOT_CONFIGURED``.
     """
 
     information_class: ClassVar[str] = "decision_visible"
@@ -503,12 +506,18 @@ class EnvironmentStep:
 
     The hidden successor world stays inside the simulator. Callers receive the
     next decision view, the real observations, delivery reward, and failure.
+
+    ``terminated`` means the full mission ended. ``truncated`` means a stage
+    stopped at its own step budget. A motion-test step limit sets ``truncated``
+    and leaves ``terminated`` false; it is neither flight failure nor mission
+    success. Illegal actions are raised and do not produce a step.
     """
 
     view: DecisionView
     observations: ObservationBatch
     reward: float
     terminated: bool
+    truncated: bool
     failure: FailureInfo | None
 
 

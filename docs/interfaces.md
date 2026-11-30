@@ -42,7 +42,7 @@ Time is an integer decision index, `step`. One committed step applies `move`, th
 | `JointAction` | One `UAVAction` per vehicle: move, selected packet, sense request, pilot target, and uploads. |
 | `ObservationBatch` | Timestamped, identified observations from one step. |
 | `TransitionSample` | Branch successor, simulated observations, delivery reward, termination, and failure. |
-| `EnvironmentStep` | Next decision view, real observations, delivery reward, termination, and failure. |
+| `EnvironmentStep` | Next decision view, observations, delivery reward, `terminated`, `truncated`, and failure. |
 | `RiskBudget` | Mission budget and survivor-conditional budget, including whether the latter is configured. |
 | `RegionDemand` | Explicit demand for one cell. |
 | `InformationRefreshValue` | Separate refresh score. It is not part of either reward container. |
@@ -66,7 +66,8 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | Method | Input | Output | Time and access |
 | --- | --- | --- | --- |
 | `MaritimeEnvironment.reset` | Optional episode seed. | `DecisionView`. | Seed initializes only the private simulator generator. The view starts at the initial step. |
-| `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Applies the current step on the live world and returns the next view. |
+| `MaritimeEnvironment.step` | `JointAction`. | `EnvironmentStep`. | Commits one simultaneous move. Motion reward is 0. `truncated` marks the motion-step budget. Illegal actions raise `IllegalActionError` and do not advance time. |
+| `GridMaritimeEnv.check_action` | `JointAction`. | Reason strings. | Reports bounds, blocked cells, and joint conflicts without stepping. It does not certify flight safety. |
 | `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
 | `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
 | `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |
@@ -81,7 +82,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `GraphEncoder.encode` | Belief, resources, demand. | `GraphFeatures`. | Relation encoding, not a covariance write. |
 | `ValueModel.value` | `GraphFeatures`. | Feature score. | Not the delivery reward. |
 
-Concrete classes: `GridMaritimeEnv`, `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead`.
+Concrete classes: `GridMaritimeEnv` implements motion. `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`.
 
 `PomcpowPlanner` is constructed with a `BeliefMapModel`, a `GenerativeModel`, and a `ProposalPolicy`. That records the search wiring. `plan` does not call them while search is unimplemented, and the environment object is not stored.
 
@@ -115,6 +116,6 @@ Model roles:
 | `world_model.type: explicit_physics_and_statistics` | `ExplicitGenerativeModel` |
 | `mutates_live_environment: false` | Search isolation rule |
 
-`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`, repeated as a non-executable illustration in `configs/scenarios/small_grid.yaml`.
+`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. The motion environment reports mission risk as `not_assessed` even though the 0.01 limit is retained. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`. `configs/scenarios/small_grid.yaml` is the non-executable route illustration. `configs/scenarios/motion_debug.yaml` is the runnable post-takeoff motion snapshot.
 
 Unset physical and algorithm numbers stay `null` in the YAML templates. They are not given hidden defaults in Python.

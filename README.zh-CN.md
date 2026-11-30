@@ -8,7 +8,40 @@
 
 ## 当前状态
 
-**Scaffolding only。** 仓库骨架、配置模板、数据结构与模块契约已经建立。栅格环境、物理、通感、地图滤波、需求预测、世界模型、信念搜索和学习模型都尚未实现。没有可运行演示，也没有训练或评估入口。
+**二维栅格运动已经实现。** 两架无人机可以在配置好的栅格上重置，并同步执行四邻接步。感知、通信、建图、需求预测、世界模型、信念搜索和学习算法都尚未实现。
+
+公开仓库：https://github.com/ISAAC558345/maritime-uav-active-mapping
+
+## 已验证的命令
+
+下列命令使用 Python 3.13 实际运行过。包要求 Python 3.11 或更高版本；验证这台机器时没有 3.11 解释器。没有安装深度学习依赖。
+
+```text
+py -3.13 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+.venv\Scripts\python scripts\run_motion_check.py
+```
+
+`pytest` 覆盖下面的运动规则。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`，执行固定的两步动作，并把文本写入 `outputs/motion_check.txt`。该输出目录不进入 Git。脚本不打开窗口。
+
+## 运动规则
+
+第 0 行在北侧。`row` 向南增加，`col` 向东增加。无人机可以停留，或向 `north`、`south`、`east`、`west` 移动一格。
+
+两架无人机根据同一个旧位置计算目标格。`GridMaritimeEnv.check_action` 只报告问题，不推进环境。出现下列任一情况时，`step` 抛出 `IllegalActionError`，时间、位置、电量占位值和缓存都保持不变：
+
+- 动作没有恰好包含场景中的两架无人机，或同一编号出现多次；
+- 目标格越界，或进入配置中的不可通行格；
+- 两机进入同一目标格；
+- 两机在同一步交换位置；
+- 一架停留，另一架进入它所在的格。
+
+若没有上述冲突，一架可以进入另一架在同一步离开的格子。这是离散格点规则，不是连续间隔或飞行安全证明。
+
+本阶段会拒绝感知、导频、任务服务和上传请求，不会把它们悄悄忽略。运动步数上限使 `EnvironmentStep.truncated` 为真，同时 `terminated` 仍为假；这既不是飞行失败，也不是任务成功。到达岸基站所在格不会结束任务，也不算着陆。截断之后，或第一次 `reset` 之前，再调用 `step` 会抛出 `EpisodeClosedError`。
+
+运动场景里的 `battery_placeholder` 是原样传递的占位记号。高度、格子边长、地速和功率仍然未填写，纯运动检查不需要它们。`configs/scenarios/motion_debug.yaml` 是起飞后的运动测试快照：两机位于同一区域的不同格子，不表示允许从两个基地起飞。`configs/scenarios/small_grid.yaml` 仍只是路线示意，不是运行入口。
 
 ## 核心流程
 
@@ -27,21 +60,21 @@
 
 ## 已有内容
 
-- `src/maritime_uav/` 下的包结构。契约位于 `core`，各算法模块会以 `NotImplementedError` 明确拒绝调用。
-- 区分已确认设定、调试建议和未定参数的配置模板。
-- 架构、接口、假设、后续测试、参考资料和许可说明。
+- `GridMaritimeEnv` 中的确定性双机栅格运动，包括重置、同步步进、联合拒绝和运动测试截断。
+- `load_motion_scenario` 可以读取单个运动场景文件。模型和规划器配置还不会合并。
+- 地图、需求、世界模型、搜索和学习模块的契约仍然保留，这些类会以 `NotImplementedError` 拒绝调用。
+- 区分已确认设定、运动调试快照和未填写物理参数的配置模板。
 
-骨架中唯一可执行的规则是栅格邻接：无人机只能原地停留，或进入共边的相邻格（`is_legal_move`）。它不是仿真器。
+`is_legal_move` 只判断共边相邻。边界、不可通行格和联合冲突由 `GridMaritimeEnv.check_action` 检查。
 
 ## 尚未实现
 
-- 二维栅格推进、能量、风场、浮标运动和链路。
-- 分阶段感知、数据收取和交付。
+- 能量消耗、风场、浮标运动和链路。
+- 分阶段感知、数据收取和交付。运动环境的交付收益为 0，因为没有比特送达岸基站。
 - GP–Kalman 与 EKF 更新、需求计算和生成模型。
+- 风险评估、返航概率和连续安全间隔。任务风险阈值保留为 `not_assessed`。
 - POMCPOW 搜索、HGT 编码器、MLP 价值头和 PPO 候选策略。
 - 训练、评估、基线与消融实验。
-
-未实现的方法不会用随机动作、全零特征、固定收益或空预测冒充结果。
 
 ## 已确认的系统边界
 
@@ -97,8 +130,8 @@
 | `src/maritime_uav/safety/` | 风险、返航和资源约束。目前只有骨架。 |
 | `src/maritime_uav/runners/` | 未来的交互、训练和评估组织。 |
 | `src/maritime_uav/utils/` | 未来的编号、随机种子和配置合并。 |
-| `scripts/` | 未来的命令行入口。本轮没有入口。 |
-| `tests/` | 未来的行为测试。本轮没有测试。 |
+| `scripts/` | `run_motion_check.py`，无界面的固定动作运动检查。 |
+| `tests/` | `test_grid_motion.py`，覆盖运动规则。后续研究行为尚未测试。 |
 | `docs/` | 架构、接口、假设、测试、参考资料和许可。 |
 
 `physics/`、`sensing/`、`runners/` 和 `utils/` 目前只有说明，还不是可导入的包。
@@ -113,15 +146,15 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 - 可选 `learning` 依赖：PyTorch，供以后的编码器和 PPO 候选策略使用。
 - 可选 `dev` 依赖：pytest。
 
-本轮没有安装任何依赖。包的导入路径不会加载 PyTorch 或图学习框架，也没有锁文件。参考仓库中的历史版本不会照搬，说明见 [docs/references.md](docs/references.md)。
+导入路径不会加载 PyTorch，也没有锁文件。参考仓库中的历史版本不会照搬，说明见 [docs/references.md](docs/references.md)。
 
-配置文件目前只是模板。以后的加载器会按 `configs/base.yaml`、场景文件、模型文件、规划器文件的顺序做深度合并；后出现的同名键覆盖先出现的键。该加载器本轮没有实现。匹配 `configs/local*.yaml` 的本地覆盖文件不进入版本控制。
+`load_motion_scenario` 读取单个运动文件。按基础配置、场景、模型、规划器顺序做深度合并的加载器仍未实现。匹配 `configs/local*.yaml` 的本地覆盖文件不进入版本控制。
 
 ## 后续开发顺序
 
-仓库骨架已建立。下面各阶段都尚未完成：
+第 1 步只完成了离散栅格运动。第 2 至第 10 步尚未实现。
 
-1. 二维栅格环境。
+1. 二维栅格环境。仅实现离散运动。
 2. 动态环境与物理模型。
 3. 分阶段通感与数据交付。
 4. 概率地图、老化及共享。
@@ -136,7 +169,7 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 
 模块划分借鉴 MAPPO 的 `on-policy` 仓库、Heterogeneous Graph Transformer 的 `pyHGT` 仓库，以及 Julia 的 `POMCPOW.jl` 仓库。本轮未复制第三方算法源码。阅读范围和借鉴说明见 [docs/references.md](docs/references.md)。
 
-本项目的论文题目、作者、DOI 和正式仓库地址尚未提供。
+本项目的论文题目、作者和 DOI 尚未提供。公开仓库地址是 https://github.com/ISAAC558345/maritime-uav-active-mapping 。
 
 ## 许可状态
 

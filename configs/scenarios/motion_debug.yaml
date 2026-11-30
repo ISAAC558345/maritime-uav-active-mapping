@@ -1,0 +1,32 @@
+# Runnable motion-test snapshot. Not a physical-parameter set and not a result.
+stage: motion_only
+debug_suggestion: true
+research_result: false
+placement: post_takeoff_motion_snapshot
+battery_placeholder_meaning: >-
+  Opaque stage-1 resource token copied unchanged. It is not watt-hours,
+  state of charge, or a consumed physical quantity.
+
+scenario:
+  name: motion_debug
+  grid_rows: 2
+  grid_cols: 3
+  max_motion_steps: 8
+  seed: 0
+  battery_placeholder: 1.0
+  shore_base_cell: {row: 0, col: 0}
+  blocked_cells: []
+  # Different cells after a notional takeoff. This is not a second base.
+  uavs:
+    - {id: uav_0, row: 0, col: 0}
+    - {id: uav_1, row: 1, col: 2}
+  # Same four-connected illustration as configs/scenarios/small_grid.yaml.
+  example_cells:
+    "1": {row: 0, col: 0}
+    "3": {row: 0, col: 1}
+    "2": {row: 0, col: 2}
+    "4": {row: 1, col: 0}
+    "5": {row: 1, col: 1}
+    "6": {row: 1, col: 2}
+  direct_route: [[0, 0], [0, 1], [0, 2]]
+  refresh_route: [[0, 0], [1, 0], [1, 1], [1, 2], [0, 2]]
