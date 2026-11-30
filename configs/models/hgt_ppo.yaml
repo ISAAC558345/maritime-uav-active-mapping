@@ -1,0 +1,28 @@
+# Roles are decided. Widths, depths, and optimization settings are not paper parameters.
+model:
+  name: hgt_ppo
+
+encoder:
+  type: hgt
+  role: encode_map_and_task_relations
+  replaces_covariance: false
+  hidden_dim: null
+  num_layers: null
+  num_heads: null
+
+value_head:
+  type: mlp
+  role: score_encoder_features
+  hidden_dim: null
+  num_layers: null
+
+proposal:
+  type: ppo
+  role: candidate_proposal_only
+  replaces_belief_search: false
+  parameter_sharing: null
+  learning_rate: null
+  clip_range: null
+  ppo_epochs: null
+  minibatch_size: null
+  mix_search_executed_actions_into_on_policy_update: false

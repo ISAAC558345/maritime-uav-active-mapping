@@ -1,0 +1,23 @@
+# The search decides the executed joint action. Budgets below are unset on purpose.
+planner:
+  name: pomcpow
+  type: weighted_particle_belief_search
+  decides_final_joint_action: true
+  mutates_live_environment: false
+  public_inputs: [belief_state, task_resource_state, risk_budget]
+  tree_queries: null
+  max_depth: null
+  max_time_s: null
+  discount: null
+  exploration_constant: null
+  k_action: null
+  alpha_action: null
+  k_observation: null
+  alpha_observation: null
+  num_particles: null
+
+world_model:
+  type: explicit_physics_and_statistics
+  learned_dynamics: false
+
+info_refresh_value_added_to_delivery_reward: false

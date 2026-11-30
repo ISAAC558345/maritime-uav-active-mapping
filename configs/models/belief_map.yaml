@@ -1,0 +1,19 @@
+# Filter choices are decided. Numeric filter parameters are not.
+model:
+  name: belief_map
+
+wind_and_link:
+  filter: spatiotemporal_gp_kalman
+  kernel: null
+  lengthscale_m: null
+  signal_variance: null
+  process_noise: null
+  measurement_noise: null
+
+buoy_position:
+  filter: ekf
+  process_noise: null
+  measurement_noise: null
+
+update_rule: refresh_matching_layer_only
+hgt_replaces_covariance: false

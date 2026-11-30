@@ -1,0 +1,65 @@
+# Python environments and build artifacts
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+.python-version
+
+# Test, type-check, and coverage caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local secrets and uncommitted configuration
+.env
+.env.*
+!.env.example
+secrets/
+credentials.json
+*.pem
+configs/local*.yaml
+configs/**/local*.yaml
+
+# Generated data, training outputs, and checkpoints
+data/raw/
+data/interim/
+data/generated/
+outputs/
+runs/
+logs/
+wandb/
+checkpoints/
+**/*.pt
+**/*.pth
+**/*.ckpt
+**/*.onnx
+*.log
+
+# Temporary collaboration records. Keep these outside the repository.
+*-dev-workspace/
+handoffs/
+review-reports/
+dev-logs/
+chat-exports/
+prompts/
+*.transcript.jsonl

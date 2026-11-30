@@ -1,0 +1,14 @@
+# Utilities
+
+This directory is reserved for episode identifiers, seeding, and configuration merging. It is not an importable package until an implementation adds `__init__.py`. No config loader is implemented.
+
+Observation subject ids already have a fixed format in `maritime_uav.core.types`. Observation event ids remain opaque unique strings assigned by the future sensing code.
+
+When a loader is added, it will deep-merge YAML in this order:
+
+1. `configs/base.yaml`
+2. `configs/scenarios/<scenario>.yaml`
+3. `configs/models/<model>.yaml`
+4. `configs/planners/<planner>.yaml`
+
+A later file replaces the same key. `configs/local*.yaml` is gitignored and is never a substitute for the tracked templates.
