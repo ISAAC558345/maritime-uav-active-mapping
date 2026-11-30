@@ -8,6 +8,7 @@ not a value copied back out of the function under test.
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 
 import pytest
@@ -492,6 +493,108 @@ def test_reset_and_numeric_failures_do_not_commit() -> None:
     bad.step(both())
     twin.step(both())
     assert bad.mission_snapshot() == twin.mission_snapshot()
+
+
+def test_comm_failure_is_judged_before_the_shared_buoy_is_spent() -> None:
+    rows, cols = 2, 3
+    motion = helpers.motion(
+        grid_rows=rows,
+        grid_cols=cols,
+        uavs=(("uav_0", GridCoord(0, 0)), ("uav_1", GridCoord(1, 2))),
+        shore_base_cell=GridCoord(0, 2),
+        max_motion_steps=6,
+    )
+    gust = calm(
+        motion=motion,
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=12.0,
+        ground_speed_mps=10.0,
+        prescribed_wind=wind_grid(rows, cols, {(0, 1): (15.0, 0.0)}),
+        buoys=(helpers.buoy("buoy_a", anchor_x_m=50.0, anchor_y_m=-150.0, sigma_m=0.0, radius_m=0.0),),
+    )
+    env = PhasedMissionEnv(
+        mission_of(
+            gust,
+            (packet("pkt_fail", deadline_step=5), packet("pkt_live", deadline_step=5)),
+            buoy_energy_j=1.0,
+        )
+    )
+    env.reset(seed=0)
+    result = env.step(
+        actions(
+            stay("uav_0", move=Move.EAST, task="pkt_fail"),
+            stay("uav_1", task="pkt_live"),
+        )
+    )
+    located = {item.packet_id: (item.location, item.holder_id) for item in result.view.resources.packets}
+    assert located["pkt_fail"] == (PacketLocation.AT_BUOY, "buoy_a")
+    assert located["pkt_live"] == (PacketLocation.IN_UAV_CACHE, "uav_1")
+    assert result.failure is not None and result.failure.subject_id == "uav_0"
+    costs = env.mission_costs()
+    assert dict(costs.buoy_remaining_j)["buoy_a"] == pytest.approx(0.0)
+    assert dict(costs.comm_device_j)["uav_0"] == pytest.approx(0.0)
+    assert dict(costs.comm_device_j)["uav_1"] == pytest.approx(8.0)
+    hover = next(item for item in costs.propulsion.last_step if item.uav_id == "uav_0")
+    assert hover.communicate_j > 0.0
+
+
+def test_sense_sample_lands_on_the_configured_instant() -> None:
+    cells = wind_grid(3, 3, {(1, 1): (3.0, -1.0)})
+    world = calm(prescribed_wind=cells, wind_sigma_mps=0.0)
+    expected = {0.2: 10.2, 1.5: 11.5, 2.0: 12.0}
+    for offset, instant in expected.items():
+        env = PhasedMissionEnv(
+            mission_of(world, (packet("pkt"),), sample_offset_s=offset, wind_noise_mps=0.0)
+        )
+        env.reset(seed=1)
+        result = env.step(both(sense=SenseRequest.WIND))
+        observation = result.observations.observations[0]
+        assert observation.time_s == pytest.approx(instant)
+        assert observation.value == pytest.approx((3.0, -1.0))
+
+    moving = calm(wind_sigma_mps=0.4, wind_tau_s=10.0, sense_duration_s=2.0)
+    sensed = PhasedMissionEnv(mission_of(moving, (packet("pkt"),), sample_offset_s=0.2, wind_noise_mps=0.0))
+    ignored = PhasedMissionEnv(mission_of(moving, (packet("pkt"),), sample_offset_s=0.2, wind_noise_mps=0.0))
+    sensed.reset(seed=4)
+    ignored.reset(seed=4)
+    sensed.step(both(sense=SenseRequest.WIND))
+    ignored.step(both(sense=SenseRequest.NONE))
+    assert sensed.mission_snapshot().hidden == ignored.mission_snapshot().hidden
+
+
+def test_pilot_records_sample_time_separately_from_completion() -> None:
+    world = calm(
+        sense_duration_s=2.0,
+        communicate_duration_s=4.0,
+        buoy_to_uav=helpers.link_class(residual_sigma_db=1.0, residual_tau_s=30.0),
+        buoys=(helpers.buoy("near", anchor_x_m=150.0, anchor_y_m=-150.0, sigma_m=0.0, radius_m=0.0),),
+    )
+    env = PhasedMissionEnv(
+        mission_of(
+            world,
+            (packet("pkt", buoy_id="near"),),
+            pilot_request_s=0.2,
+            pilot_response_s=0.2,
+            pilot_noise_db=0.0,
+        )
+    )
+    env.reset(seed=3)
+    result = env.step(actions(stay("uav_0", sense=SenseRequest.PILOT, pilot="near"), stay("uav_1")))
+    link = result.observations.observations[0]
+    assert link.time_s == pytest.approx(12.0)
+    assert link.received_time_s == pytest.approx(12.4)
+    assert link.time_s != link.received_time_s
+    assert math.isfinite(link.value[0])
+
+
+def test_nonfinite_measurement_noise_does_not_commit() -> None:
+    env = PhasedMissionEnv(mission_of(calm(), (packet("pkt"),), wind_noise_mps=1.0e308))
+    env.reset(seed=0)
+    before = env.mission_snapshot()
+    with pytest.raises(PhysicalStateError, match="finite"):
+        env.step(both(sense=SenseRequest.WIND))
+    assert env.mission_snapshot() == before
 
 
 def test_mission_debug_file_collects_then_delivers() -> None:

@@ -289,12 +289,14 @@ class Observation:
     ``observation_id`` identifies the event. Sharing the same event reuses the
     id; a later measurement of the same subject gets a new id. ``subject_id``
     identifies the map item and uses ``format_cell_subject``,
-    ``format_buoy_subject``, or ``format_link_subject``. ``step`` is the
+    ``format_buoy_subject``, or ``format_link_subject``.     ``step`` is the
     decision index of the action that produced the measurement. ``time_s`` is
-    the physical sampling time when a clock exists. ``observer_cell`` is the
-    known cell of the observer. Link measurements also name the direction and
-    both endpoints. A shore endpoint uses those fields and does not invent a
-    buoy id. ``LinkEndpoint`` remains the buoy-to-peer subject used by
+    the physical sampling time when a clock exists. ``received_time_s`` is the
+    later reception-complete time of a pilot; the map uses ``time_s``, not
+    that completion time. ``observer_cell`` is the known cell of the observer.
+    Link measurements also name the direction and both endpoints. A shore
+    endpoint uses those fields and does not invent a buoy id.
+    ``LinkEndpoint`` remains the buoy-to-peer subject used by
     ``format_link_subject``.
     """
 
@@ -312,6 +314,7 @@ class Observation:
     transmitter_id: str | None = None
     receiver_kind: str | None = None
     receiver_id: str | None = None
+    received_time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

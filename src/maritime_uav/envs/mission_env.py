@@ -9,7 +9,14 @@ step. After those deliveries are recorded, other packets with
 Communication uses the channel at the physics substep that contains the
 configured subslot start. That read does not add an extra wind, buoy, or
 residual update. Packet length, a pilot, and action order do not change how
-many times the shared world advances.
+many times the shared world advances. At the start of a communication
+substep the airspeed check runs before any slot in that substep opens, so a
+vehicle that is already outside the envelope does not spend buoy energy.
+
+Sense substeps include the configured sample offset, including the end of
+the window. The same knots are used whichever sensor the action requests.
+A pilot observation records the channel sample time separately from the
+reception-complete time. The sample time is the one a later filter uses.
 
 A near request for a pilot is a configured control trigger. The buoy's short
 reply uses the buoy-to-UAV link and consumes ``buoy_tx_power_w * response_s``.
@@ -73,7 +80,7 @@ from maritime_uav.envs.physical_env import (
 from maritime_uav.physics.links import LinkDiagnostic
 from maritime_uav.physics.propulsion import relative_airspeed, rotor_power_w
 from maritime_uav.physics.random import clone_generator, generator_token, named_generator
-from maritime_uav.physics.timing import substep_durations
+from maritime_uav.physics.timing import sense_substep_durations, substep_durations
 from maritime_uav.physics.world import PhysicalSnapshot, PhysicalWorld, ResolvedMotion, build_world
 from maritime_uav.sensing.measurements import radar_geometry, wrap_angle
 from maritime_uav.sensing.transfer import (
@@ -601,20 +608,28 @@ def _fly(
         "sense": env.physical.sense_duration_s,
         "communicate": env.physical.communicate_duration_s,
     }[phase]
-    pieces = substep_durations(duration, env.physical.max_physics_dt_s)
+    if phase == "sense":
+        pieces = sense_substep_durations(
+            duration,
+            env.physical.max_physics_dt_s,
+            env.mission.sample_offset_s,
+        )
+    else:
+        pieces = substep_durations(duration, env.physical.max_physics_dt_s)
     sampled = False
     phase_start = trial.world.time_s
-    if phase == "sense" and not pieces and env.mission.sample_offset_s == 0.0:
-        _sample(env, trial, motions, by_action, failed, observations, step_index)
-        sampled = True
-    for index, dt_s in enumerate(pieces):
-        if (
-            phase == "sense"
-            and not sampled
-            and trial.world.time_s + 1e-9 >= phase_start + env.mission.sample_offset_s
-        ):
+
+    def capture() -> None:
+        nonlocal sampled
+        if phase != "sense" or sampled:
+            return
+        target = phase_start + env.mission.sample_offset_s
+        if abs(trial.world.time_s - target) <= 1e-8:
             _sample(env, trial, motions, by_action, failed, observations, step_index)
             sampled = True
+
+    capture()
+    for index, dt_s in enumerate(pieces):
         _substep(
             env,
             trial,
@@ -630,6 +645,7 @@ def _fly(
             failure_infos,
             step_index,
         )
+        capture()
 
 
 def _communicate(
@@ -663,9 +679,13 @@ def _communicate(
         )
         return
     for index, dt_s in enumerate(pieces):
+        blocked = _preview_failures(
+            env, trial, motions, "communicate", index, len(pieces), failed
+        )
         _open_slots(
             env, trial, motions, by_action, starts, opened, comm, rf, failed,
             observations, events, links, step_index, trial.world.time_s, dt_s,
+            blocked,
         )
         _substep(
             env, trial, motions, "communicate", index, len(pieces), dt_s,
@@ -689,14 +709,16 @@ def _open_slots(
     step_index: int,
     now: float,
     dt_s: float,
+    blocked: set[str] | None = None,
 ) -> None:
     motions_by_id = {motion.uav_id: motion for motion in motions}
+    refused = failed if blocked is None else failed.keys() | blocked
     horizon = now + dt_s if dt_s > 0.0 else now + 1e-12
     for start, slot in starts:
         if slot.uav_id in opened or start < now - 1e-9 or start >= horizon - 1e-12:
             continue
         opened.add(slot.uav_id)
-        if slot.uav_id in failed or slot.uav_id not in motions_by_id:
+        if slot.uav_id in refused or slot.uav_id not in motions_by_id:
             continue
         comm[slot.uav_id] += env.mission.comm_device_power_w * slot.duration_s
         _require_finite(f"comm device energy:{slot.uav_id}", comm[slot.uav_id])
@@ -716,7 +738,10 @@ def _open_slots(
         for outcome in outcomes:
             events.append(_event(slot.uav_id, outcome))
             if outcome.kind == "pilot" and outcome.result == RESULT_SUCCESS:
-                _pilot_observation(env, trial, slot.uav_id, motions_by_id[slot.uav_id], outcome, observations, step_index)
+                _pilot_observation(
+                    env, trial, slot.uav_id, motions_by_id[slot.uav_id], outcome,
+                    observations, step_index, now,
+                )
 
 
 def _substep(
@@ -738,14 +763,7 @@ def _substep(
     for motion in motions:
         if motion.uav_id in failed:
             continue
-        wind_east, wind_north = trial.world.wind_for(
-            motion, phase=phase, segment_index=index, segment_count=count
-        )
-        if phase == "move":
-            ground_east, ground_north = motion.ground_east_mps, motion.ground_north_mps
-        else:
-            ground_east, ground_north = 0.0, 0.0
-        _east, _north, speed = relative_airspeed(ground_east, ground_north, wind_east, wind_north)
+        speed = _airspeed(env, trial, motion, phase, index, count)
         _require_finite(f"airspeed:{motion.uav_id}", speed)
         try:
             power = rotor_power_w(speed, env.physical.rotor)
@@ -782,6 +800,49 @@ def _substep(
     trial.world.advance(dt_s)
 
 
+def _airspeed(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motion: ResolvedMotion,
+    phase: str,
+    index: int,
+    count: int,
+) -> float:
+    wind_east, wind_north = trial.world.wind_for(
+        motion, phase=phase, segment_index=index, segment_count=count
+    )
+    if phase == "move":
+        ground_east, ground_north = motion.ground_east_mps, motion.ground_north_mps
+    else:
+        ground_east, ground_north = 0.0, 0.0
+    _east, _north, speed = relative_airspeed(ground_east, ground_north, wind_east, wind_north)
+    return speed
+
+
+def _preview_failures(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    motions: tuple[ResolvedMotion, ...],
+    phase: str,
+    index: int,
+    count: int,
+    failed: dict[str, str],
+) -> set[str]:
+    """Vehicles that breach the envelope at this substep, before it is charged."""
+
+    blocked: set[str] = set()
+    if count == 0:
+        return blocked
+    for motion in motions:
+        if motion.uav_id in failed:
+            continue
+        speed = _airspeed(env, trial, motion, phase, index, count)
+        _require_finite(f"airspeed:{motion.uav_id}", speed)
+        if speed > env.physical.max_airspeed_mps:
+            blocked.add(motion.uav_id)
+    return blocked
+
+
 def _sample(
     env: PhasedMissionEnv,
     trial: _Trial,
@@ -797,6 +858,7 @@ def _sample(
         action = by_action[motion.uav_id]
         if action.sense is SenseRequest.WIND:
             east, north = trial.world.wind.vector(trial.world.cell_index(motion.end))
+            _require_noise("wind", env.mission.wind_noise_mps)
             observations.append(
                 _measurement(
                     step_index,
@@ -806,9 +868,12 @@ def _sample(
                     ObservationSource.AIRBORNE_SENSOR,
                     format_cell_subject(motion.end),
                     MapLayerKind.WIND,
-                    (
-                        east + _draw(trial.obs_wind, env.mission.wind_noise_mps),
-                        north + _draw(trial.obs_wind, env.mission.wind_noise_mps),
+                    _finite_value(
+                        "wind",
+                        (
+                            east + _draw(trial.obs_wind, env.mission.wind_noise_mps),
+                            north + _draw(trial.obs_wind, env.mission.wind_noise_mps),
+                        ),
                     ),
                 )
             )
@@ -823,6 +888,8 @@ def _sample(
                 if geometry is None:
                     continue
                 slant, azimuth = geometry
+                _require_noise("radar range", env.mission.radar_range_noise_m)
+                _require_noise("radar azimuth", env.mission.radar_azimuth_noise_rad)
                 observations.append(
                     _measurement(
                         step_index,
@@ -832,9 +899,14 @@ def _sample(
                         ObservationSource.RADAR,
                         format_buoy_subject(buoy.buoy_id),
                         MapLayerKind.BUOY_POSITION,
-                        (
-                            slant + _draw(trial.obs_radar, env.mission.radar_range_noise_m),
-                            wrap_angle(azimuth + _draw(trial.obs_radar, env.mission.radar_azimuth_noise_rad)),
+                        _finite_value(
+                            "radar",
+                            (
+                                slant + _draw(trial.obs_radar, env.mission.radar_range_noise_m),
+                                wrap_angle(
+                                    azimuth + _draw(trial.obs_radar, env.mission.radar_azimuth_noise_rad)
+                                ),
+                            ),
                         ),
                     )
                 )
@@ -947,9 +1019,14 @@ def _pilot_observation(
     outcome: TransferOutcome,
     observations: list[Observation],
     step_index: int,
+    sample_s: float,
 ) -> None:
     assert outcome.snr_db is not None and outcome.buoy_id is not None
-    noisy = outcome.snr_db + _draw(trial.obs_pilot, env.mission.pilot_noise_db)
+    _require_noise("pilot", env.mission.pilot_noise_db)
+    noisy = _finite_value(
+        "pilot",
+        (outcome.snr_db + _draw(trial.obs_pilot, env.mission.pilot_noise_db),),
+    )[0]
     endpoint = LinkEndpoint(outcome.buoy_id, uav_id)
     observations.append(
         Observation(
@@ -958,7 +1035,7 @@ def _pilot_observation(
                 ObservationSource.COMM_PILOT.value,
             ),
             step=step_index,
-            time_s=outcome.end_s,
+            time_s=sample_s,
             source=ObservationSource.COMM_PILOT,
             observer_id=uav_id,
             subject_id=format_link_subject(endpoint),
@@ -970,6 +1047,7 @@ def _pilot_observation(
             transmitter_id=outcome.buoy_id,
             receiver_kind="uav",
             receiver_id=uav_id,
+            received_time_s=outcome.end_s,
         )
     )
 
@@ -1105,6 +1183,20 @@ def _cache_ids(uav_id: str, packets: tuple[DataPacket, ...]) -> tuple[str, ...]:
 
 def _named_zeros(uav_ids: tuple[str, ...]) -> tuple[tuple[str, float], ...]:
     return tuple((uav_id, 0.0) for uav_id in uav_ids)
+
+
+def _require_noise(name: str, sigma: float) -> None:
+    if isinstance(sigma, bool) or not isinstance(sigma, (int, float)):
+        raise PhysicalStateError(f"{name} noise is not finite")
+    scale = float(sigma)
+    if not math.isfinite(scale) or scale < 0.0 or not math.isfinite(scale * scale):
+        raise PhysicalStateError(f"{name} noise variance is not finite")
+
+
+def _finite_value(name: str, value: tuple[float, ...]) -> tuple[float, ...]:
+    if any(not math.isfinite(item) for item in value):
+        raise PhysicalStateError(f"{name} measurement is not finite")
+    return value
 
 
 def _draw(generator: object, sigma: float) -> float:
