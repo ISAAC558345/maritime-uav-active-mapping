@@ -21,6 +21,8 @@ The reset and numeric-validation fix was checked with the same interpreter. `pyt
 
 The sensing and delivery commit was checked with the same interpreter. `pytest -q` reported `66 passed`. The motion script still printed the two-step snapshot. The physical script's two captured outputs matched at 3055 bytes. `run_mission_check.py` collected `pkt_a` on step 0 with reward 0 and delivered it on step 1 with reward 200 and 100 raw bits; its two internal runs matched. No GitHub Actions result is recorded here.
 
+The event-timing fix was checked with the same interpreter. `pytest -q` reported `70 passed`. The new mission tests cover a shared-buoy collection after the other vehicle is already outside the envelope, sample instants at 10.2 s, 11.5 s, and 12.0 s, separate pilot sample and completion times, and rejection of a non-finite noise variance before the step commits.
+
 ## Covered motion behavior
 
 - Five moves, four boundaries, and configured blocked cells.
