@@ -1,4 +1,4 @@
-# Debug suggestion only. This file does not describe an executed scenario.
+# Route illustration only. The runnable motion snapshot is motion_debug.yaml.
 debug_suggestion: true
 executable: false
 illustration_not_a_result: true

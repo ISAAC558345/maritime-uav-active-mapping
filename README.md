@@ -6,7 +6,40 @@ Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
 
 ## Status
 
-**Scaffolding only.** The repository skeleton, configuration templates, data structures, and module contracts are in place. The grid environment, physics, sensing, map filter, demand forecast, world model, belief search, and learning models are not implemented. There is no runnable demonstration, training entry, or evaluation entry.
+**Grid motion is implemented.** Two UAVs can reset and take simultaneous four-connected steps on a configured grid. Sensing, communication, mapping, demand prediction, the world model, belief search, and learning are not implemented.
+
+Public repository: https://github.com/ISAAC558345/maritime-uav-active-mapping
+
+## Verified commands
+
+These commands were run with Python 3.13. The package requires Python 3.11 or newer. The verification machine did not have a 3.11 interpreter. No learning extra was installed.
+
+```text
+py -3.13 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+.venv\Scripts\python scripts\run_motion_check.py
+```
+
+`pytest` covers the motion rules below. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`, applies a fixed two-step action sequence, and writes `outputs/motion_check.txt`. That output directory is gitignored. The script opens no window.
+
+## Motion rules
+
+Row 0 is the north edge. `row` increases south and `col` increases east. A vehicle may stay or move `north`, `south`, `east`, or `west`.
+
+Both vehicles compute their target cells from the same previous positions. `GridMaritimeEnv.check_action` reports problems without stepping. `step` raises `IllegalActionError` and leaves time, positions, battery, and cache unchanged when any of these is true:
+
+- the action does not name exactly the two scenario vehicles once each;
+- a target is outside the grid or on a configured blocked cell;
+- both vehicles target the same cell;
+- the vehicles exchange cells;
+- one vehicle stays and the other enters its cell.
+
+A vehicle may enter a cell the other vehicle leaves during the same step when those conflicts are absent. This is a discrete cell rule, not a continuous separation or flight-safety proof.
+
+Sensing, pilot, task-service, and upload fields are rejected in this stage. They are not ignored. The motion-step budget sets `EnvironmentStep.truncated`. It does not set `terminated`, and it is not flight failure or mission success. Standing on the shore cell does not finish the mission or count as landing. After truncation, or before the first `reset`, `step` raises `EpisodeClosedError`.
+
+`battery_placeholder` in the motion scenario is an opaque token copied forward. Altitude, cell size, speed, and power remain unset and are not required for this motion check. `configs/scenarios/motion_debug.yaml` is a post-takeoff motion snapshot: the vehicles start on different cells inside one area. It does not authorize takeoff from two bases. `configs/scenarios/small_grid.yaml` remains the route illustration and is not a runner input.
 
 ## Core loop
 
@@ -25,21 +58,21 @@ The shared scheduler holds the map. Search and the world model alternate on simu
 
 ## What is present
 
-- Package layout under `src/maritime_uav/`, with contracts in `core` and unimplemented module classes that raise `NotImplementedError`.
-- Configuration templates that separate confirmed settings, debug suggestions, and unset parameters.
-- Documentation for architecture, interfaces, assumptions, future tests, references, and licensing.
+- Deterministic two-UAV grid motion in `GridMaritimeEnv`, including reset, simultaneous steps, joint rejection, and motion-test truncation.
+- `load_motion_scenario` for one motion YAML file. Model and planner files are not merged.
+- Contracts for the unimplemented map, demand, world model, search, and learning modules. Those classes still raise `NotImplementedError`.
+- Configuration templates that separate confirmed settings, motion-debug snapshots, and unset physical parameters.
 
-The only executable rule in the scaffold is grid adjacency: a move stays put or enters a side-adjacent cell (`is_legal_move`). It is not a simulator.
+`is_legal_move` only checks side-adjacency. Bounds, blocked cells, and joint conflicts are `GridMaritimeEnv.check_action`.
 
 ## What is not implemented
 
-- Two-dimensional grid transition, energy, wind, buoy motion, and links.
-- Phased sensing, packet pickup, and delivery.
+- Energy consumption, wind, buoy motion, and links.
+- Phased sensing, packet pickup, and delivery. Motion reward is 0 because no bits are delivered.
 - GP–Kalman and EKF updates, demand calculation, and the generative model.
+- Risk assessment, return-home probability, and continuous separation. The mission-risk limit is retained with status `not_assessed`.
 - POMCPOW search, the HGT encoder, the MLP value head, and PPO proposals.
 - Training, evaluation, baselines, and ablation studies.
-
-No method returns a random action, a zero embedding, a fixed reward, or an empty forecast as a stand-in result.
 
 ## Confirmed system boundaries
 
@@ -95,8 +128,8 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/safety/` | Risk, return, and resource checks. Scaffold only. |
 | `src/maritime_uav/runners/` | Future interaction, training, and evaluation organization. |
 | `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
-| `scripts/` | Future command-line entries. None are provided. |
-| `tests/` | Future behavior tests. None are included. |
+| `scripts/` | `run_motion_check.py`, a headless fixed-sequence motion check. |
+| `tests/` | `test_grid_motion.py` for the motion rules. Later research behaviors are not covered. |
 | `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
 
 `physics/`, `sensing/`, `runners/`, and `utils/` contain notes and are not importable packages yet.
@@ -111,15 +144,15 @@ Python 3.11 or newer is required. This repository is new and does not carry an o
 - Optional `learning` extra: PyTorch, for the later encoder and PPO proposal.
 - Optional `dev` extra: pytest.
 
-Nothing in this round was installed. The import package does not import PyTorch or a graph-learning framework. There is no lock file. Historical pins from the reference repositories are not reused; see [docs/references.md](docs/references.md).
+Nothing in the import path loads PyTorch. There is no lock file. Historical pins from the reference repositories are not reused; see [docs/references.md](docs/references.md).
 
-Configuration files are templates. A later loader, not written yet, will deep-merge `configs/base.yaml`, then a scenario file, a model file, and a planner file. A later file overrides the same key. Local override files matching `configs/local*.yaml` are gitignored.
+`load_motion_scenario` reads one motion file. The planned deep merge of `configs/base.yaml`, a scenario, a model file, and a planner file is still not implemented. Files matching `configs/local*.yaml` stay gitignored.
 
 ## Development stages
 
-The repository scaffold is in place. None of the following stages is done:
+Step 1 is implemented as discrete grid motion only. Stages 2 through 10 are not implemented.
 
-1. Two-dimensional grid environment.
+1. Two-dimensional grid environment. Implemented for discrete motion only.
 2. Dynamic environment and physical models.
 3. Phased sensing, communication, and data delivery.
 4. Probabilistic map, aging, and sharing.
@@ -134,7 +167,7 @@ The repository scaffold is in place. None of the following stages is done:
 
 Organization ideas come from the MAPPO `on-policy` repository, the Heterogeneous Graph Transformer `pyHGT` repository, and the Julia `POMCPOW.jl` repository. No third-party algorithm source was copied. Details and the access limits of that reading are in [docs/references.md](docs/references.md).
 
-This project does not yet have a paper title, authors, DOI, or a public repository URL.
+This project does not yet have a paper title, authors, or DOI. The public repository is https://github.com/ISAAC558345/maritime-uav-active-mapping.
 
 ## License
 

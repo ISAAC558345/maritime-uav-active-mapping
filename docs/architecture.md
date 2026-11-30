@@ -1,6 +1,6 @@
 # Architecture
 
-Status: scaffolding only. This document describes the intended system. It is not a report of an executed experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion is implemented. Map filtering, sensing, communication, search, and learning are not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -23,13 +23,14 @@ flowchart TD
 
 | Module | Planned method | Boundary |
 | --- | --- | --- |
-| `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Owns the posterior covariance. |
+| `envs` | Discrete two-UAV motion: reset, simultaneous four-connected steps, and joint rejection. | Does not sense, communicate, or assess risk. |
+| `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Not implemented. Will own the posterior covariance. |
 | `demand` | Explicit calculation from candidate routes and visit counts. | Forecasts need. It does not emit a cell-visit reward. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
 | `world_models` | Explicit physics and statistics. | Samples branch transitions, observations, and delivery consequences. |
 | `planners` | POMCPOW-style weighted particle belief search. | Commits the joint action from the shared decision view. |
-| `safety` | Mission risk, survivor-conditional risk, return, battery, and deadlines. | Rejects illegal expansion and illegal execution. The survivor threshold is unset. |
+| `safety` | Mission risk, survivor-conditional risk, return, battery, and deadlines. | Not implemented. The motion environment does not treat a retained risk limit as a safety clearance. |
 | `runners` | Live interaction, training, and evaluation. | Not present yet. Notes are in `src/maritime_uav/runners/README.md`. |
 
 ## How the pieces call each other
@@ -67,8 +68,8 @@ HGT encoding, when it exists, reads the belief, reported resources, and demand. 
 
 ## Configuration layout
 
-Templates distinguish confirmed research settings, debug suggestions, and unset physical or algorithm parameters. The intended merge order is recorded in `configs/base.yaml` under `config_composition`. No loader is implemented. `src/maritime_uav/utils/README.md` repeats that order so later code has one place to implement it.
+Templates distinguish confirmed research settings, motion-debug snapshots, and unset physical or algorithm parameters. `load_motion_scenario` reads one motion file. The full merge order in `configs/base.yaml` is still not implemented. `src/maritime_uav/utils/README.md` records that future order.
 
 ## Development stages
 
-The scaffold is the only completed setup. Stages 1 through 10 in the README are unimplemented. Stage 1 should add grid kinematics without inventing the unset energy, noise, and base-cell parameters.
+Discrete two-UAV grid motion is implemented. Stages 2 through 10 in the README are not. Motion uses the configured grid and does not invent altitude, noise, cell size, or power. The shore cell in `configs/scenarios/motion_debug.yaml` is a debug snapshot, not the unset physical base parameter in `configs/base.yaml`.

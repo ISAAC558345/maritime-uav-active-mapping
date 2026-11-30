@@ -38,7 +38,15 @@ Direct route: `1 → 3 → 2`, which is `(0,0) → (0,1) → (0,2)`.
 
 Refresh route: `1 → 4 → 5 → 6 → 2`, which is `(0,0) → (1,0) → (1,1) → (1,2) → (0,2)`.
 
-Each consecutive pair shares a side. The same sequences are stored in `configs/scenarios/small_grid.yaml` as an illustration. That file is marked non-executable. The grid size is a debug suggestion, not a paper scenario.
+Each consecutive pair shares a side. The same sequences are stored in `configs/scenarios/small_grid.yaml` as an illustration and copied into `configs/scenarios/motion_debug.yaml`. `small_grid.yaml` is not a runner input. The grid size is a debug suggestion, not a paper scenario.
+
+## Motion stage
+
+Step 1 counts integer motion steps. Both vehicles commit from the same previous cells. A legal step stays or moves to a side-adjacent cell inside the grid, avoids configured blocked cells, and does not share a target, swap cells, or enter a cell where the other vehicle stays. Entering a cell the other vehicle leaves is allowed. `is_legal_move` does not perform those joint checks.
+
+The motion-step budget truncates the episode. Truncation is not mission termination, flight failure, or a successful delivery. Reaching the shore cell does not land the vehicle or end the task. The motion snapshot places two vehicles on different cells after a notional takeoff; it is not a second base.
+
+No radar, wind, pilot, packet, or link record is produced. Belief layers stay empty. The battery field keeps `battery_placeholder` and is not a physical charge. Mission risk keeps the confirmed 0.01 limit with status `not_assessed`.
 
 ## Decision time
 
@@ -58,11 +66,11 @@ Historical visit counts constrain the demand forecast. They are not rewards.
 
 The mission-risk budget starts from the confirmed limit 0.01. How an action consumes that budget is not specified yet, so the guard does not invent a consumption table. The survivor-conditional threshold has no numeric value. Until it is set, that constraint is `not_configured` rather than silently disabled or replaced by the mission limit.
 
-Battery and return checks have the same status. `shore_base_cell`, `battery_capacity`, and the power terms are null, so the scaffold does not answer return feasibility.
+Battery and return checks are not computed. `configs/base.yaml` still leaves the physical shore cell, battery capacity, and power terms null. The cell in `motion_debug.yaml` is only the motion snapshot, so return feasibility stays unanswered.
 
 ## Open parameters
 
-The following must be filled before an experiment can claim to use them. They are `null` in `configs/base.yaml`: altitude, cell size, ground speed, step duration, shore-base cell, initial UAV cells and battery, radar period, aircraft and sensing energy, battery capacity, wind and buoy and link noise, buoy motion scale, the definition of link quality, the survivor-conditional threshold, the discount factor, and the rule by which the scheduler discovers a packet that is still only at a buoy.
+The following must be filled before an experiment can claim to use them. They are `null` in `configs/base.yaml`: altitude, cell size, ground speed, step duration, the physical shore-base cell, initial operational cells and battery, radar period, aircraft and sensing energy, battery capacity, wind and buoy and link noise, buoy motion scale, the definition of link quality, the survivor-conditional threshold, the discount factor, and the rule by which the scheduler discovers a packet that is still only at a buoy. Motion tests do not fill those fields.
 
 Known packets in `TaskResourceState` may therefore be a subset of `WorldState.packets`. The scaffold does not assume the scheduler sees every packet.
 

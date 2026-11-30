@@ -1,9 +1,11 @@
 """Module contracts.
 
-Concrete classes in the subpackages are scaffolds and raise
-``NotImplementedError``. These protocols are the shared signatures those
-classes follow. Time is the integer decision index ``step``. One committed
-step applies movement, sensing, and communication in ``PHASE_ORDER``.
+These protocols are the shared signatures. Time is the integer decision index
+``step``. The live grid environment implements motion only. Map filtering,
+demand, world-model search, proposals, and learning still raise
+``NotImplementedError``. One committed mission step will eventually apply
+movement, sensing, and communication in ``PHASE_ORDER``; step 1 applies only
+the move.
 """
 
 from __future__ import annotations
@@ -46,10 +48,13 @@ class MaritimeEnvironment(Protocol):
         raise NotImplementedError("Abstract interface.")
 
     def step(self, action: JointAction) -> EnvironmentStep:
-        """Apply one phased joint action to the live world.
+        """Apply one joint action to the live world.
 
         Reward counts only importance-weighted, on-time bits that arrive at
-        the shore base during this step.
+        the shore base during this step. The motion environment has no
+        delivery, so its reward is 0. A motion-test step limit sets
+        ``truncated`` and does not set ``terminated``. An illegal action
+        raises and leaves the live state unchanged.
         """
         raise NotImplementedError("Abstract interface.")
 
