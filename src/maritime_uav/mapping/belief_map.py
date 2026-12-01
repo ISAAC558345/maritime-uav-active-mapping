@@ -378,7 +378,7 @@ class SpatiotemporalBeliefMap:
             links=tuple(links),
             packets=resources.packets,
             routes=resources.routes,
-            visit_counts=() if resources.visit_counts is None else resources.visit_counts,
+            visit_counts=resources.visit_counts,
             terminated=False,
             failure=None,
         )

@@ -517,6 +517,12 @@ class SimulatedState:
     Branches are values, not aliases of ``WorldState``. Updating a branch
     produces a new ``SimulatedState`` and does not change the live vehicle
     positions, batteries, caches, or the simulator's random generator.
+    ``visit_counts is None`` means the arrival history was not supplied.
+    An empty tuple means the history is known and every count is zero.
+    ``buoy_latents`` is the OU state. ``buoys`` stores the compressed offset.
+    ``buoy_energy_j`` is this branch's own ledger. A mid-episode balance is a
+    hypothesis until a public source is confirmed; it is not copied from the
+    live environment.
     """
 
     information_class: ClassVar[str] = "search_simulation"
@@ -528,9 +534,19 @@ class SimulatedState:
     links: tuple[LinkTruth, ...]
     packets: tuple[DataPacket, ...]
     routes: tuple[TaskRoute, ...]
-    visit_counts: tuple[VisitCount, ...]
+    visit_counts: tuple[VisitCount, ...] | None
     terminated: bool
     failure: FailureInfo | None
+    time_s: float = 0.0
+    buoy_latents: tuple[tuple[str, float, float], ...] = ()
+    residual_fields: tuple[tuple[str, str, tuple[float, ...]], ...] = ()
+    cumulative_energy: tuple[tuple[str, float, float, float], ...] = ()
+    buoy_energy_j: tuple[tuple[str, float], ...] = ()
+    buoy_energy_hypothesis: str = "unspecified"
+    sensor_j: tuple[tuple[str, float], ...] = ()
+    comm_j: tuple[tuple[str, float], ...] = ()
+    rf_j: tuple[tuple[str, float], ...] = ()
+    continuation: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,6 +627,9 @@ class TransitionSample:
     reward: float
     terminated: bool
     failure: FailureInfo | None
+    failures: tuple[FailureInfo, ...] = ()
+    truncated: bool = False
+    delivered_bits: int = 0
 
 
 @dataclass(frozen=True, slots=True)
