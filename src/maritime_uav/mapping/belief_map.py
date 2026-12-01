@@ -37,7 +37,7 @@ from maritime_uav.core.types import (
     format_cell_subject,
 )
 from maritime_uav.envs.errors import PhysicalStateError
-from maritime_uav.mapping.errors import MapUpdateError
+from maritime_uav.mapping.errors import DegenerateObservation, MapUpdateError
 from maritime_uav.mapping.filters import buoy_prediction, ekf_update, ou_predict, update_component
 from maritime_uav.mapping.prior import BuoyPrior, MapPrior
 from maritime_uav.physics.buoys import compress_offset
@@ -50,6 +50,18 @@ _LAYER_ORDER = {
     MapLayerKind.BUOY_POSITION: 1,
     MapLayerKind.LINK: 2,
 }
+
+
+def reported_buoy_xy(
+    anchor_x_m: float,
+    anchor_y_m: float,
+    latent: tuple[float, float],
+    radius_m: float,
+) -> tuple[float, float]:
+    """Map position of one buoy: the known anchor plus the compressed latent."""
+
+    offset = compress_offset(latent, radius_m)
+    return (anchor_x_m + offset[0], anchor_y_m + offset[1])
 
 
 def observation_fingerprint(observation: Observation) -> str:
@@ -142,19 +154,24 @@ class SpatiotemporalBeliefMap:
             fields=tuple(fields),
             seen=(),
             fingerprints=(),
+            notes=(),
         )
 
     def predict(self, belief: BeliefState, *, to_step: int) -> BeliefState:
         if type(to_step) is not int:
             raise MapUpdateError("to_step must be an int")
-        if to_step < belief.step:
-            raise MapUpdateError("posterior step cannot move backwards")
-        if to_step == belief.step:
-            return belief
+        if to_step < 0:
+            raise MapUpdateError("to_step must be non-negative")
         if belief.time_s is None:
             raise MapUpdateError("belief has no posterior time")
-        target = belief.time_s + (to_step - belief.step) * self.prior.decision_period_s
+        if to_step < belief.step:
+            raise MapUpdateError("posterior step cannot move backwards")
+        target = to_step * self.prior.decision_period_s
+        if target + 1e-9 < float(belief.time_s):
+            raise MapUpdateError("posterior time cannot move backwards")
         aged = self.predict_time(belief, target)
+        if to_step == belief.step:
+            return aged
         return replace(aged, step=to_step)
 
     def predict_time(self, belief: BeliefState, time_s: float) -> BeliefState:
@@ -241,6 +258,7 @@ class SpatiotemporalBeliefMap:
             fields=tuple(fields),
             seen=belief.seen_observation_ids,
             fingerprints=belief.observation_fingerprints,
+            notes=belief.fusion_notes,
         )
 
     def update(self, belief: BeliefState, observations: ObservationBatch) -> BeliefState:
@@ -360,6 +378,20 @@ class SpatiotemporalBeliefMap:
             if observation.time_s is None or not math.isfinite(observation.time_s):
                 raise MapUpdateError(f"missing_sample_time:{observation.observation_id}")
             assert state.time_s is not None
+            token = observation_fingerprint(observation)
+            try:
+                seen_index = state.seen_observation_ids.index(observation.observation_id)
+            except ValueError:
+                seen_index = -1
+            if seen_index >= 0:
+                recorded = (
+                    state.observation_fingerprints[seen_index]
+                    if seen_index < len(state.observation_fingerprints)
+                    else ""
+                )
+                if recorded == token:
+                    continue
+                raise MapUpdateError(f"observation_conflict:{observation.observation_id}")
             if observation.time_s + 1e-9 < state.time_s:
                 raise MapUpdateError(f"late_observation:{observation.observation_id}")
             if observation.time_s > state.time_s + 1e-12:
@@ -389,7 +421,15 @@ class SpatiotemporalBeliefMap:
         if observation.layer is MapLayerKind.WIND:
             updated = self._fuse_wind(belief, observation)
         elif observation.layer is MapLayerKind.BUOY_POSITION:
-            updated = self._fuse_buoy(belief, observation)
+            try:
+                updated = self._fuse_buoy(belief, observation)
+            except DegenerateObservation as exc:
+                return replace(
+                    belief,
+                    seen_observation_ids=seen + (observation.observation_id,),
+                    observation_fingerprints=fingerprints + (token,),
+                    fusion_notes=belief.fusion_notes + (str(exc),),
+                )
         elif observation.layer is MapLayerKind.LINK:
             updated = self._fuse_link(belief, observation)
         else:
@@ -443,6 +483,7 @@ class SpatiotemporalBeliefMap:
             fields=belief.link_fields,
             seen=belief.seen_observation_ids,
             fingerprints=belief.observation_fingerprints,
+            notes=belief.fusion_notes,
         )
 
     def _fuse_buoy(self, belief: BeliefState, observation: Observation) -> BeliefState:
@@ -459,7 +500,14 @@ class SpatiotemporalBeliefMap:
         record = belief.buoys[position]
         mean, covariance = _estimate_arrays(record.position, 2)
         uav_xyz = self.prior.uav_xyz(observation.observer_cell)
-        predicted, jacobian = buoy_prediction(mean, spec, uav_xyz)
+        try:
+            predicted, jacobian = buoy_prediction(mean, spec, uav_xyz)
+        except MapUpdateError as exc:
+            if str(exc).startswith("buoy azimuth is undefined"):
+                raise DegenerateObservation(
+                    f"degenerate_azimuth:{observation.observation_id}:{spec.buoy_id}"
+                ) from exc
+            raise
         variance = np.diag(
             [
                 self.prior.radar_range_noise_m ** 2,
@@ -625,6 +673,7 @@ class SpatiotemporalBeliefMap:
         fields: tuple[LinkFieldBelief, ...],
         seen: tuple[str, ...],
         fingerprints: tuple[str, ...],
+        notes: tuple[str, ...],
     ) -> BeliefState:
         wind = tuple(
             WindCellBelief(
@@ -655,6 +704,7 @@ class SpatiotemporalBeliefMap:
             wind_covariance_north=_flat(north_covariance),
             link_fields=fields,
             observation_fingerprints=fingerprints,
+            fusion_notes=notes,
         )
 
     def _repack_buoys(self, belief: BeliefState, buoys: tuple[BuoyBelief, ...]) -> BeliefState:
@@ -675,6 +725,7 @@ class SpatiotemporalBeliefMap:
             fields=belief.link_fields,
             seen=belief.seen_observation_ids,
             fingerprints=belief.observation_fingerprints,
+            notes=belief.fusion_notes,
         )
 
     def _repack_fields(
@@ -697,6 +748,7 @@ class SpatiotemporalBeliefMap:
             fields=fields,
             seen=belief.seen_observation_ids,
             fingerprints=belief.observation_fingerprints,
+            notes=belief.fusion_notes,
         )
 
     def _require_clock(self, belief: BeliefState) -> None:

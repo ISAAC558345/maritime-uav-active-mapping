@@ -27,6 +27,8 @@ The shared-map commit was checked with Python 3.13.5. `pytest -q` reported `76 p
 
 The communication-settlement commit was checked with the same interpreter. `pytest -q` reported `79 passed`. The new mission tests use a communicate-phase wind of 15 m/s from a stated instant. At 11 s the finished 0.8 J pilot reply is kept, the 11–12 s collection spends nothing, and the other vehicle still collects 1 J from a buoy that started with 2 J. A reply cut at 10.5 s spends 0.1 J, a request cut before the reply spends nothing, and an upload that finished before the breach is voided with reward 0. `run_mission_check.py` still delivered 100 bits and reward 200.
 
+The observation-fusion commit was checked with the same interpreter. `pytest -q` reported `82 passed`. The default mission's `(0, 0)` wind sample at 10 s now fuses, and predicting to step 1 lands on 16 s. A contradictory zero-variance sample is rejected. A radar batch whose prior sits under the observer records a degenerate azimuth and still updates the other buoy with the textbook EKF. The same mission still delivered 100 bits and reward 200.
+
 ## Covered motion behavior
 
 - Five moves, four boundaries, and configured blocked cells.
