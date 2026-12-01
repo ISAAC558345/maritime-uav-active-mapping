@@ -333,9 +333,11 @@ class SpatiotemporalBeliefMap:
             for index, cell in enumerate(self.prior.cells)
         )
         buoys = []
+        latents: list[tuple[str, float, float]] = []
         for record, spec in zip(belief.buoys, self.prior.buoys, strict=True):
             mean, covariance = _estimate_arrays(record.position, 2)
             latent = _draw_gaussian(mean, covariance, rng)
+            latents.append((spec.buoy_id, float(latent[0]), float(latent[1])))
             offset = compress_offset((float(latent[0]), float(latent[1])), spec.radius_m)
             true_x = spec.anchor_x_m + offset[0]
             true_y = spec.anchor_y_m + offset[1]
@@ -358,10 +360,14 @@ class SpatiotemporalBeliefMap:
                 )
             )
         links = []
+        residuals: list[tuple[str, str, tuple[float, ...]]] = []
         for record in belief.link_fields:
             mean = np.array(record.mean_db, dtype=float)
             covariance = _square(record.covariance, len(record.cells))
             draw = _draw_gaussian(mean, covariance, rng)
+            residuals.append(
+                (record.direction, record.remote_id, tuple(float(item) for item in draw))
+            )
             for index, cell in enumerate(record.cells):
                 links.append(
                     LinkTruth(
@@ -381,6 +387,9 @@ class SpatiotemporalBeliefMap:
             visit_counts=resources.visit_counts,
             terminated=False,
             failure=None,
+            time_s=0.0 if belief.time_s is None else float(belief.time_s),
+            buoy_latents=tuple(latents),
+            residual_fields=tuple(residuals),
         )
 
     def _consume(

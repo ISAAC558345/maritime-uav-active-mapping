@@ -248,16 +248,7 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
         )
         outcome = run_phased_transition(self, action, trial, step_index)
         updated = _add_energy(self._cumulative_energy, outcome.energy)
-        _require_samples_finite("cumulative energy", updated)
-        for label, pairs in (
-            ("sensor energy", outcome.sensor_j),
-            ("comm device energy", outcome.comm_j),
-            ("rf energy", outcome.rf_j),
-        ):
-            for uav_id, joule in pairs:
-                _require_finite(f"{label}:{uav_id}", joule)
-        if not math.isfinite(outcome.reward):
-            raise PhysicalStateError("delivery reward is not finite")
+        require_finite_outcome(outcome, updated)
         self._commit_motion(action, outcome.failed_phase, outcome.packets)
         self._world = trial.world
         self._packets = outcome.packets
@@ -500,6 +491,20 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
         return tuple(reasons)
 
 
+@dataclass(frozen=True, slots=True)
+class SampleContext:
+    """Ideal measurement saved when a branch observation was drawn.
+
+    ``time_s`` on the observation is the sample instant. ``ideal`` is the
+    noise-free value at that instant, before the world advances to the end of
+    the step. ``observable`` is false when the channel could not be measured.
+    """
+
+    observation_id: str
+    ideal: tuple[float, ...]
+    observable: bool
+
+
 @dataclass
 class _Trial:
     world: PhysicalWorld
@@ -508,6 +513,11 @@ class _Trial:
     obs_wind: object
     obs_radar: object
     obs_pilot: object
+    sample_contexts: list[SampleContext] | None = None
+
+    def __post_init__(self) -> None:
+        if self.sample_contexts is None:
+            self.sample_contexts = []
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,6 +535,7 @@ class _Outcome:
     comm_j: tuple[tuple[str, float], ...]
     rf_j: tuple[tuple[str, float], ...]
     buoy_tx_j: tuple[tuple[str, float], ...]
+    sample_contexts: tuple[SampleContext, ...] = ()
 
 
 def run_phased_transition(host: object, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
@@ -578,6 +589,12 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
         step_index,
     )
     kept = tuple(item for item in observations if item.observer_id not in failed)
+    kept_ids = {item.observation_id for item in kept}
+    remembered = tuple(
+        item
+        for item in (trial.sample_contexts or ())
+        if item.observation_id in kept_ids
+    )
     public_events = tuple(
         replace(event, result="voided_by_flight_failure")
         if event.uav_id in failed and event.result == RESULT_SUCCESS
@@ -610,6 +627,7 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
         comm_j=tuple(comm.items()),
         rf_j=tuple(rf.items()),
         buoy_tx_j=buoy_tx,
+        sample_contexts=remembered,
     )
 
 
@@ -954,7 +972,9 @@ def _sample(
         if action.sense is SenseRequest.WIND:
             east, north = trial.world.wind.vector(trial.world.cell_index(motion.end))
             _require_noise("wind", env.mission.wind_noise_mps)
-            observations.append(
+            _remember(
+                trial,
+                observations,
                 _measurement(
                     step_index,
                     trial.world.time_s,
@@ -970,7 +990,8 @@ def _sample(
                             north + _draw(trial.obs_wind, env.mission.wind_noise_mps),
                         ),
                     ),
-                )
+                ),
+                (east, north),
             )
         elif action.sense is SenseRequest.RADAR:
             for buoy in trial.world.buoys:
@@ -985,7 +1006,9 @@ def _sample(
                 slant, azimuth = geometry
                 _require_noise("radar range", env.mission.radar_range_noise_m)
                 _require_noise("radar azimuth", env.mission.radar_azimuth_noise_rad)
-                observations.append(
+                _remember(
+                    trial,
+                    observations,
                     _measurement(
                         step_index,
                         trial.world.time_s,
@@ -999,11 +1022,13 @@ def _sample(
                             (
                                 slant + _draw(trial.obs_radar, env.mission.radar_range_noise_m),
                                 wrap_angle(
-                                    azimuth + _draw(trial.obs_radar, env.mission.radar_azimuth_noise_rad)
+                                    azimuth
+                                    + _draw(trial.obs_radar, env.mission.radar_azimuth_noise_rad)
                                 ),
                             ),
                         ),
-                    )
+                    ),
+                    (slant, azimuth),
                 )
 
 
@@ -1214,7 +1239,9 @@ def _pilot_observation(
         (outcome.snr_db + _draw(trial.obs_pilot, env.mission.pilot_noise_db),),
     )[0]
     endpoint = LinkEndpoint(outcome.buoy_id, uav_id)
-    observations.append(
+    _remember(
+        trial,
+        observations,
         Observation(
             observation_id=_observation_id(
                 step_index, uav_id, MapLayerKind.LINK.value, format_link_subject(endpoint),
@@ -1234,8 +1261,37 @@ def _pilot_observation(
             receiver_kind="uav",
             receiver_id=uav_id,
             received_time_s=outcome.end_s,
-        )
+        ),
+        (outcome.snr_db,),
     )
+
+
+def _remember(
+    trial: _Trial,
+    observations: list[Observation],
+    observation: Observation,
+    ideal: tuple[float, ...],
+) -> None:
+    """Keep the noise-free value from the instant this observation was drawn."""
+
+    observations.append(observation)
+    assert trial.sample_contexts is not None
+    trial.sample_contexts.append(SampleContext(observation.observation_id, ideal, True))
+
+
+def require_finite_outcome(outcome: _Outcome, cumulative: tuple[PropulsionSample, ...]) -> None:
+    """Reject a non-finite delivery before either caller commits a snapshot."""
+
+    _require_samples_finite("cumulative energy", cumulative)
+    for label, pairs in (
+        ("sensor energy", outcome.sensor_j),
+        ("comm device energy", outcome.comm_j),
+        ("rf energy", outcome.rf_j),
+    ):
+        for uav_id, joule in pairs:
+            _require_finite(f"{label}:{uav_id}", joule)
+    if not math.isfinite(outcome.reward):
+        raise PhysicalStateError("delivery reward is not finite")
 
 
 def _measurement(

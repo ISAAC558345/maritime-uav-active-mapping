@@ -8,7 +8,7 @@
 
 ## 当前状态
 
-**二维栅格运动、物理模型、分阶段感知和交付、共享概率地图、路线需求预测，以及显式分支世界模型已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。路线需求标明未来哪项任务会在哪一步使用哪个格子的哪类信息。它不是进入格子的奖励。搜索分支重放同一套任务转移，不接触真实环境。信念搜索和学习算法都尚未实现。
+**二维栅格运动、物理模型、分阶段感知和交付、共享概率地图、路线需求预测，以及显式分支世界模型已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。路线需求标明未来哪项任务会在哪一步使用哪个格子的哪类信息。它不是进入格子的奖励。搜索分支重放同一套任务转移，不接触真实环境。它也可以从当前后验和显式给出的浮标能量假设开始。信念搜索和学习算法都尚未实现。
 
 公开仓库：https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -25,7 +25,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_mission_check.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `111 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `114 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。
 
 ## 运动规则
 
@@ -126,7 +126,7 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/sensing/` | 未来的分阶段通感记录。目前只有说明。 |
 | `src/maritime_uav/mapping/` | 风场和链路的 GP–Kalman，浮标位置的 EKF。 |
 | `src/maritime_uav/demand/` | 由路线和到达次数显式计算的信息需求。该预测不是访问奖励。 |
-| `src/maritime_uav/world_models/` | 独立的任务推演和观测似然。 |
+| `src/maritime_uav/world_models/` | 从场景初值或对齐后验开始的独立任务推演，以及观测似然。 |
 | `src/maritime_uav/planners/` | 决定最终联合动作的 POMCPOW 式搜索。目前只有骨架。 |
 | `src/maritime_uav/models/` | HGT 编码器与 MLP 价值头。目前只有骨架。 |
 | `src/maritime_uav/policies/` | PPO 候选策略。目前只有骨架。 |
@@ -162,7 +162,7 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 3. 分阶段通感与数据交付。已在 `PhasedMissionEnv` 中实现。调试路径在第 0 步采集，第 1 步交付。
 4. 概率地图、老化及共享。已在 `SpatiotemporalBeliefMap` 中实现。任务环境返回的信念层仍为空，`assimilate_step` 根据观测批次生成下一次决策的后验。
 5. 未来区域信息需求预测。已在 `RouteDemandPredictor` 中实现。格子记录写明任务、步号、图层和对象。它不判断绕路是否值得。
-6. 可采样世界模型。已在 `ExplicitGenerativeModel` 中实现。分支使用任务转移，不接触真实环境。它不判断绕路是否值得。
+6. 可采样世界模型。已在 `ExplicitGenerativeModel` 中实现。分支使用任务转移，不接触真实环境。它可以从场景初值或对齐后的后验开始。它不判断绕路是否值得。
 7. 主动绕路的小规模机制验证。
 8. POMCPOW 式信念搜索。
 9. HGT 与 PPO 候选引导。
