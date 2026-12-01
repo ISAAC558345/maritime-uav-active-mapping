@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -37,7 +38,16 @@ from maritime_uav.envs import (
     load_physical_scenario,
 )
 from maritime_uav.envs.mission_scenario import CommSlot, MissionScenario, PacketSpec
-from maritime_uav.sensing.transfer import RESULT_CHANNEL, RESULT_ENERGY, RESULT_RANGE, RESULT_SLOT, transmission_seconds
+from maritime_uav.physics.world import PhysicalWorld
+from maritime_uav.sensing.transfer import (
+    RESULT_CHANNEL,
+    RESULT_ENERGY,
+    RESULT_INTERRUPTED,
+    RESULT_NOT_STARTED,
+    RESULT_RANGE,
+    RESULT_SLOT,
+    transmission_seconds,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _HELPER_PATH = ROOT / "tests" / "test_physical_model.py"
@@ -537,6 +547,179 @@ def test_comm_failure_is_judged_before_the_shared_buoy_is_spent() -> None:
     assert dict(costs.comm_device_j)["uav_1"] == pytest.approx(8.0)
     hover = next(item for item in costs.propulsion.last_step if item.uav_id == "uav_0")
     assert hover.communicate_j > 0.0
+
+
+def _gust_from(instant: float):
+    """Headwind of 15 m/s for ``uav_0`` once the communicate clock reaches ``instant``.
+
+    The schedule is part of the test. Expected joules below are computed from
+    the slot times and the powers in ``mission_of``, not read back from the env.
+    """
+
+    original = PhysicalWorld.wind_for
+
+    def wind(world, motion, *, phase, segment_index, segment_count):
+        if phase == "communicate" and motion.uav_id == "uav_0" and world.time_s >= instant:
+            return (15.0, 0.0)
+        return original(
+            world,
+            motion,
+            phase=phase,
+            segment_index=segment_index,
+            segment_count=segment_count,
+        )
+
+    return patch.object(PhysicalWorld, "wind_for", wind)
+
+
+def test_unstarted_collection_after_11s_does_not_spend_the_shared_buoy() -> None:
+    physical = calm(sense_duration_s=0.0, communicate_duration_s=4.0, max_airspeed_mps=12.0)
+    env = PhasedMissionEnv(
+        mission_of(
+            physical,
+            (packet("left", deadline_step=5), packet("right", deadline_step=5)),
+            buoy_energy_j=2.0,
+            pilot_request_s=0.2,
+            pilot_response_s=0.8,
+        )
+    )
+    env.reset(seed=0)
+    with _gust_from(11.0):
+        result = env.step(
+            actions(stay("uav_0", task="left", pilot="buoy_a"), stay("uav_1", task="right"))
+        )
+    assert result.failure is not None
+    assert "OUT_OF_FLIGHT_ENVELOPE:uav_0:communicate:11.0:" in result.failure.detail
+    events = {
+        (event.uav_id, event.kind): event
+        for event in env.comm_events()
+        if event.kind != "control_summary"
+    }
+    pilot = events[("uav_0", "pilot")]
+    blocked = events[("uav_0", "collect")]
+    live = events[("uav_1", "collect")]
+    assert pilot.start_s == pytest.approx(10.0)
+    assert pilot.end_s == pytest.approx(11.0)
+    assert pilot.energy_j == pytest.approx(0.8)
+    assert pilot.result == "voided_by_flight_failure"
+    assert blocked.start_s == pytest.approx(11.0)
+    assert blocked.energy_j == pytest.approx(0.0)
+    assert blocked.duration_s == pytest.approx(0.0)
+    assert blocked.result == RESULT_NOT_STARTED
+    assert live.start_s == pytest.approx(12.0)
+    assert live.end_s == pytest.approx(13.0)
+    assert live.energy_j == pytest.approx(1.0)
+    assert live.result == "success"
+    located = {item.packet_id: item.location for item in result.view.resources.packets}
+    assert located["left"] is PacketLocation.AT_BUOY
+    assert located["right"] is PacketLocation.IN_UAV_CACHE
+    costs = env.mission_costs()
+    assert dict(costs.buoy_remaining_j)["buoy_a"] == pytest.approx(0.2)
+    assert dict(costs.comm_device_j)["uav_0"] == pytest.approx(4.0)
+    assert dict(costs.comm_device_j)["uav_1"] == pytest.approx(8.0)
+
+
+def test_interrupted_reply_charges_only_the_transmitted_part() -> None:
+    physical = calm(
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=12.0,
+        max_physics_dt_s=0.5,
+    )
+    during_reply = PhasedMissionEnv(
+        mission_of(
+            physical,
+            (packet("left", deadline_step=5),),
+            buoy_energy_j=2.0,
+            pilot_request_s=0.4,
+            pilot_response_s=0.8,
+        )
+    )
+    during_reply.reset(seed=0)
+    with _gust_from(10.5):
+        during_reply.step(actions(stay("uav_0", pilot="buoy_a"), stay("uav_1")))
+    reply = next(event for event in during_reply.comm_events() if event.kind == "pilot")
+    assert reply.result == RESULT_INTERRUPTED
+    assert reply.duration_s == pytest.approx(0.5)
+    assert reply.energy_j == pytest.approx(0.1)
+    assert dict(during_reply.mission_costs().buoy_remaining_j)["buoy_a"] == pytest.approx(1.9)
+    assert dict(during_reply.mission_costs().comm_device_j)["uav_0"] == pytest.approx(2.0)
+
+    during_request = PhasedMissionEnv(
+        mission_of(
+            calm(
+                sense_duration_s=0.0,
+                communicate_duration_s=4.0,
+                max_airspeed_mps=12.0,
+                max_physics_dt_s=0.2,
+            ),
+            (packet("left", deadline_step=5),),
+            buoy_energy_j=2.0,
+            pilot_request_s=0.4,
+            pilot_response_s=0.8,
+        )
+    )
+    during_request.reset(seed=0)
+    with _gust_from(10.2):
+        during_request.step(actions(stay("uav_0", pilot="buoy_a"), stay("uav_1")))
+    request = next(event for event in during_request.comm_events() if event.kind == "pilot")
+    assert request.result == RESULT_INTERRUPTED
+    assert request.energy_j == pytest.approx(0.0)
+    assert dict(during_request.mission_costs().buoy_remaining_j)["buoy_a"] == pytest.approx(2.0)
+
+
+def test_upload_that_finishes_before_the_breach_is_still_voided() -> None:
+    physical = calm(sense_duration_s=0.0, communicate_duration_s=4.0, max_airspeed_mps=12.0)
+    cached = packet(
+        "cached",
+        location=PacketLocation.IN_UAV_CACHE,
+        holder_id="uav_0",
+        deadline_step=5,
+        size_bits=40,
+        importance=1,
+    )
+    env = PhasedMissionEnv(mission_of(physical, (cached,)))
+    env.reset(seed=0)
+    with _gust_from(11.0):
+        result = env.step(actions(stay("uav_0", uploads=("cached",)), stay("uav_1")))
+    upload = next(event for event in env.comm_events() if event.kind == "upload")
+    assert upload.start_s == pytest.approx(10.0)
+    assert upload.end_s == pytest.approx(10.4)
+    assert upload.energy_j == pytest.approx(0.8)
+    assert upload.result == "voided_by_flight_failure"
+    assert result.reward == 0.0
+    assert result.delivered_bits == 0
+    assert result.view.resources.packets[0].location is PacketLocation.LOST
+    assert dict(env.mission_costs().rf_j)["uav_0"] == pytest.approx(0.8)
+
+    cut = packet(
+        "cut",
+        location=PacketLocation.IN_UAV_CACHE,
+        holder_id="uav_0",
+        deadline_step=5,
+        size_bits=100,
+        importance=1,
+    )
+    partial = PhasedMissionEnv(
+        mission_of(
+            calm(
+                sense_duration_s=0.0,
+                communicate_duration_s=4.0,
+                max_airspeed_mps=12.0,
+                max_physics_dt_s=0.5,
+            ),
+            (cut,),
+        )
+    )
+    partial.reset(seed=0)
+    with _gust_from(10.5):
+        stopped = partial.step(actions(stay("uav_0", uploads=("cut",)), stay("uav_1")))
+    stopped_upload = next(event for event in partial.comm_events() if event.kind == "upload")
+    assert stopped_upload.result == RESULT_INTERRUPTED
+    assert stopped_upload.energy_j == pytest.approx(1.0)
+    assert stopped.reward == 0.0
+    assert stopped.view.resources.packets[0].location is PacketLocation.LOST
+    assert dict(partial.mission_costs().rf_j)["uav_0"] == pytest.approx(1.0)
 
 
 def test_sense_sample_lands_on_the_configured_instant() -> None:
