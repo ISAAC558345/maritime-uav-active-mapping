@@ -11,6 +11,16 @@ from maritime_uav.experiments.active_refresh import run_study
 def main() -> None:
     study = run_study()
     print(f"route_choice {study.choice}")
+    print(
+        f"differences fused_minus_masked {study.fused_minus_masked:.1f} "
+        f"fused_minus_direct {study.fused_minus_direct:.1f}"
+    )
+    print(
+        "planning_seeds "
+        + " ".join(str(seed) for seed in study.planning_seeds)
+        + f" direct_sum {study.planning_direct_reward:.1f} "
+        + f"detour_sum {study.planning_detour_reward:.1f}"
+    )
     for group in (study.direct, study.detour_use, study.detour_mask):
         print(
             f"{group.name} reward {group.reward:.1f} bits {group.delivered_bits} "

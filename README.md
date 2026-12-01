@@ -24,7 +24,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-On Python 3.13.5 this tree reported `116 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
+On Python 3.13.5 this tree reported `118 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
 
 ## Motion rules
 
@@ -163,7 +163,7 @@ Steps 1 through 7 are implemented. Stages 8 through 10 are not.
 4. Probabilistic map, aging, and sharing. Implemented in `SpatiotemporalBeliefMap`. The mission environment still returns an empty belief; `assimilate_step` builds the next posterior from the observation batch.
 5. Regional information-demand prediction. Implemented in `RouteDemandPredictor`. A cell record names the task, step, layer, and subject. It does not decide whether a detour is worth flying.
 6. Samplable world model. Implemented in `ExplicitGenerativeModel`. A branch uses the mission transition and does not touch the live environment. It can start from the scenario or from an aligned posterior. It does not decide whether a detour is worth flying.
-7. Small-scale check of deliberate detours. Implemented as the paired comparison in `active_refresh.yaml`. The world model chooses the route before the pilot, and the later assignment may use that observation. This is not POMCPOW.
+7. Small-scale check of deliberate detours. Implemented as the paired comparison in `active_refresh.yaml`. Both detour groups call one posterior decision. A fair direct schedule may also serve the second packet. This is not POMCPOW.
 8. POMCPOW-style belief search.
 9. HGT and PPO candidate guidance.
 10. System integration, baselines, and ablation studies.

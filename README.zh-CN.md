@@ -26,7 +26,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `116 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `118 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
 
 ## 运动规则
 
@@ -165,7 +165,7 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 4. 概率地图、老化及共享。已在 `SpatiotemporalBeliefMap` 中实现。任务环境返回的信念层仍为空，`assimilate_step` 根据观测批次生成下一次决策的后验。
 5. 未来区域信息需求预测。已在 `RouteDemandPredictor` 中实现。格子记录写明任务、步号、图层和对象。它不判断绕路是否值得。
 6. 可采样世界模型。已在 `ExplicitGenerativeModel` 中实现。分支使用任务转移，不接触真实环境。它可以从场景初值或对齐后的后验开始。它不判断绕路是否值得。
-7. 主动绕路的小规模机制验证。已实现为 `active_refresh.yaml` 中的配对比较。世界模型在导频出现前选择路线，随后的任务分配可以使用这次观测。这不是 POMCPOW。
+7. 主动绕路的小规模机制验证。已实现为 `active_refresh.yaml` 中的配对比较。两个绕路组调用同一个后验决策。公平的直行时刻表也可以服务第二个数据包。这不是 POMCPOW。
 8. POMCPOW 式信念搜索。
 9. HGT 与 PPO 候选引导。
 10. 系统集成、基线与消融实验。
