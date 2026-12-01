@@ -1,6 +1,6 @@
 # Architecture
 
-The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, phased sensing and delivery, the shared map, route demand, the explicit world model, and one paired refresh check are implemented. Search and learning are not. This document is not a report of an experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, phased sensing and delivery, the shared map, route demand, the explicit world model, one paired refresh check, and a finite-budget particle search are implemented. Learning is not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -29,7 +29,7 @@ flowchart TD
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
 | `world_models` | Explicit physics and statistics. | Implemented in `ExplicitGenerativeModel`. A branch replays the mission transition from the scenario or an aligned posterior. It is not a belief-search solver. |
-| `planners` | POMCPOW-style weighted particle belief search. | Commits the joint action from the shared decision view. |
+| `planners` | POMCPOW-style weighted particle belief search. | Implemented as a finite-budget tree. It commits one joint action and does not step the live environment or assess mission risk. |
 | `safety` | Mission risk, survivor-conditional risk, return, battery, and deadlines. | Not implemented. The motion environment does not treat a retained risk limit as a safety clearance. |
 | `runners` | Live interaction, training, and evaluation. | Not present yet. Notes are in `src/maritime_uav/runners/README.md`. |
 
@@ -39,9 +39,9 @@ A runner owns `GridMaritimeEnv`, `PhysicalMaritimeEnv`, or `PhasedMissionEnv` an
 
 1. `reset` or `step` returns a `DecisionView`: shared `BeliefState`, reported `TaskResourceState`, and `RiskBudget`.
 2. `RouteDemandPredictor.predict` reads that view and returns regional demand.
-3. `PomcpowPlanner.plan` receives the same view. Its dependencies are the belief sampler, `ExplicitGenerativeModel`, and `PPOProposalPolicy`. It does not receive `WorldState`.
-4. Inside search, the proposal offers candidates. The sampler creates a `SimulatedState` with a caller-owned generator. The world model returns a `TransitionSample`. Search repeats on that branch.
-5. `RiskBudgetGuard` checks candidates before expansion and checks the committed action before the live step.
+3. `PomcpowPlanner.plan` receives the same view plus an explicit `SearchBudget`. Its dependencies are the belief-map object, `ExplicitGenerativeModel`, and a `ProposalPolicy`. The checked call uses a test proposal. `PPOProposalPolicy` is still unimplemented. The planner does not receive `WorldState`.
+4. Root particles come from `branch_from_belief`, using the configured initial buoy energy and `random.Random(budget.seed)`. `BeliefMapModel.sample` is not rolled, because that sample has no continuation. Each simulation steps the world model. A new observation child opens while the count is below `max(1, floor(k_observation * visits ** alpha_observation))`. Otherwise an existing child is drawn in proportion to its visits, and the new particle is kept only when that child's observation batch has positive likelihood. A set of weights that sums to 0 is not normalized.
+5. `RiskBudgetGuard` is not called. The current search leaves mission risk `not_assessed`. The guard remains unimplemented, so it does not check candidates or the committed action.
 6. After the live step, `predict` ages the shared posterior and `update` applies the new `ObservationBatch`.
 
 HGT encoding, when it exists, reads the belief, reported resources, and demand. PPO consumes those features only to propose actions.
@@ -62,7 +62,7 @@ HGT encoding, when it exists, reads the belief, reported resources, and demand. 
 
 `policies` will depend on `models`. `models` read decision-visible types and do not import a live environment.
 
-`world_models` will depend on `physics` and `sensing` when search is implemented. `PhysicalMaritimeEnv` already uses `physics` for a committed step. `SpatiotemporalBeliefMap` updates the shared posterior outside the environment.
+`world_models` uses `physics` and `sensing` for a branch step. `PhysicalMaritimeEnv` uses `physics` for a committed step. `SpatiotemporalBeliefMap` updates the shared posterior outside the environment.
 
 `core` depends only on the Python standard library. No module imports PyTorch.
 

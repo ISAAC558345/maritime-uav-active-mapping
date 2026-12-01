@@ -2,8 +2,9 @@
 
 These protocols are the shared signatures. The decision index is ``step``.
 Physical and mission modes also report ``DecisionView.time_s``. The shared
-map filters wind, buoy position, and link residuals. Demand, world-model
-search, proposals, and learning still raise ``NotImplementedError``. One
+map filters wind, buoy position, and link residuals. Demand, the explicit
+world model, and the finite-budget particle search have implementations.
+Learned proposals and value models still raise ``NotImplementedError``. One
 committed step uses ``PHASE_ORDER``. Physical mode reserves sensing and
 communication. Mission mode fills those phases with measurements, collection,
 and delivery. The mission environment still returns an empty belief; the

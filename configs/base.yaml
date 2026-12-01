@@ -3,7 +3,7 @@ schema_version: 1
 project:
   name: maritime-uav-active-mapping
   package: maritime_uav
-  status: active_refresh
+  status: pomcpow
   grid_motion_implemented: true
   physical_model_implemented: true
   sensing_delivery_implemented: true
@@ -11,6 +11,7 @@ project:
   demand_prediction_implemented: true
   world_model_implemented: true
   active_refresh_checked: true
+  pomcpow_checked: true
   later_stages_implemented: false
 
 # Settings fixed for the first version. Do not treat debug_suggestions or

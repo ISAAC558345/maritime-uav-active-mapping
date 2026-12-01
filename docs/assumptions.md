@@ -106,6 +106,12 @@ On live seed 25 the fair direct delivery and the fused detour delivery are the s
 
 The control changes those deadlines to 3 for `pkt_a` and 1 for `pkt_b`. The same comparison keeps the direct route. Forcing the adaptive detour omits the expired collection and upload, so that rollout delivers nothing. After the first detour step, `direct_1_3_2` no longer starts on `uav_0`'s cell and the forecast drops it. Cell `(1,1)` still names `detour_1_4_5_6_2`. Four recorded arrivals there, at history weight 1, give history demand 4. That term explains past use. It is not added to the delivery reward.
 
+## Particle search
+
+`PomcpowPlanner.plan` takes an explicit `SearchBudget`. The null fields in `configs/planners/pomcpow.yaml` stay null. Root particles are `branch_from_belief` draws with the configured initial buoy energy, hypothesis `configured_initial`, and `random.Random(budget.seed)`. That seed is not the live scenario seed, and `BeliefMapModel.sample` is not rolled. Each simulation steps `ExplicitGenerativeModel`. A new observation child opens while the child count is below `max(1, floor(k_observation * visits ** alpha_observation))`. After that, an existing child is drawn in proportion to its visits. The new particle is kept only when the child's observation batch has positive likelihood under that particle. A likelihood total of 0 is left unnormalized. The backed-up return is the delivery reward only. Demand is not added.
+
+On `mission_debug.yaml`, `pkt_a` is 100 bits at importance 2, so one on-time shore delivery is worth 200. With depth 2 and discount 1, the checked search returns the collection rather than the stay. A one-step branch that stays first does not deliver inside that depth. The live mission snapshot is unchanged, and the risk object stays `not_assessed`. The budget numbers in the test are a check setting, not an identified solver configuration and not a paper result.
+
 ## Risk
 
 The mission-risk budget starts from the confirmed limit 0.01. How an action consumes that budget is not specified yet, so the guard does not invent a consumption table. The survivor-conditional threshold has no numeric value. Until it is set, that constraint is `not_configured` rather than silently disabled or replaced by the mission limit.

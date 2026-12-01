@@ -6,7 +6,7 @@ Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
 
 ## Status
 
-**Grid motion, the physical model, phased sensing and delivery, the shared probabilistic map, route demand, an explicit branch world model, and a paired active-refresh check are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. The map keeps one posterior for both vehicles: a spatiotemporal Kalman filter for wind and link residuals, and an EKF for each buoy. Route demand names which future task will use which layer in which cell. It is not a cell-visit reward. A search branch replays that same mission transition without the live environment. It can also be opened from the current posterior and an explicit buoy-energy hypothesis. One closed scenario compares a direct delivery, the same detour after a new pilot is fused, and that detour with the pilot withheld from the decision. Belief search and learning are not implemented.
+**Grid motion, the physical model, phased sensing and delivery, the shared probabilistic map, route demand, an explicit branch world model, a paired active-refresh check, and a finite-budget particle search are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. The map keeps one posterior for both vehicles: a spatiotemporal Kalman filter for wind and link residuals, and an EKF for each buoy. Route demand names which future task will use which layer in which cell. It is not a cell-visit reward. A search branch replays that same mission transition without the live environment. It can also be opened from the current posterior and an explicit buoy-energy hypothesis. One closed scenario compares a direct delivery, the same detour after a new pilot is fused, and that detour with the pilot withheld from the decision. The search reads the public posterior and an explicit buoy-energy hypothesis. It does not assess mission risk. Learning is not implemented.
 
 Public repository: https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -24,7 +24,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-On Python 3.13.5 this tree reported `119 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
+On Python 3.13.5 this tree reported `123 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
 
 ## Motion rules
 
@@ -66,16 +66,17 @@ The shared scheduler holds the map. Search and the world model alternate on simu
 - `PhasedMissionEnv` and `load_mission_scenario` for observations, pilot time, collection, cache ownership, shore upload, deadlines, and whole-step flight failure.
 - `SpatiotemporalBeliefMap` for the shared wind, buoy, and link posterior. The mission view's belief layers stay empty; `assimilate_step` fuses a returned batch.
 - `RouteDemandPredictor` for an explainable forecast from candidate routes and arrival counts. The forecast is not added to the delivery reward.
-- `ExplicitGenerativeModel` for an isolated mission branch and its observation likelihood. Delivery reward still excludes demand. Search and learning still raise `NotImplementedError`.
+- `ExplicitGenerativeModel` for an isolated mission branch and its observation likelihood. Delivery reward still excludes demand.
+- `PomcpowPlanner` for a finite-budget particle tree. It commits one joint action from the public posterior and an explicit buoy-energy hypothesis. It does not assess mission risk. Learning still raises `NotImplementedError`.
 - Configuration templates that separate confirmed settings, debug scenarios, and unset research parameters.
 
 `is_legal_move` only checks side-adjacency. Bounds, blocked cells, and joint conflicts are `GridMaritimeEnv.check_action`.
 
 ## What is not implemented
 
-- Belief search. Mission observations are returned to the caller. The runner fuses them; the environment does not store the posterior. A caller can forecast demand or roll a branch; the mission environment does not invoke either.
+- A stored posterior inside the mission environment. Observations are returned to the caller. The runner fuses them. A caller can forecast demand, roll a branch, or run the finite-budget search; the mission environment does not invoke them.
 - Risk assessment, return-home probability, and continuous separation. The mission-risk limit is retained with status `not_assessed`.
-- POMCPOW search, the HGT encoder, the MLP value head, and PPO proposals.
+- The HGT encoder, the MLP value head, and PPO proposals.
 - Training, evaluation, baselines, and ablation studies.
 
 ## Confirmed system boundaries
@@ -127,14 +128,14 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/demand/` | Explicit route-and-history demand. The forecast is not a visit bonus. |
 | `src/maritime_uav/world_models/` | Isolated mission rollouts from the scenario or an aligned posterior, and observation likelihood. |
 | `src/maritime_uav/experiments/` | The paired active-refresh comparison. It is not a belief-search solver. |
-| `src/maritime_uav/planners/` | POMCPOW-style search that commits the joint action. Scaffold only. |
+| `src/maritime_uav/planners/` | Finite-budget weighted particle search. It commits one joint action and does not assess risk. |
 | `src/maritime_uav/models/` | HGT encoder and MLP value head. Scaffold only. |
 | `src/maritime_uav/policies/` | PPO candidate proposals. Scaffold only. |
 | `src/maritime_uav/safety/` | Risk, return, and resource checks. Scaffold only. |
 | `src/maritime_uav/runners/` | Belief cycle between committed steps. Training and evaluation are later. |
 | `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
 | `scripts/` | Headless motion, physical, mission, and active-refresh checks. |
-| `tests/` | Motion, physical, delivery, belief-map, demand, world-model, and active-refresh tests. Search and learning are not covered. |
+| `tests/` | Motion, physical, delivery, belief-map, demand, world-model, active-refresh, and particle-search tests. Learning and risk probability are not covered. |
 | `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
 
 `physics/` and `sensing/` are importable. `runners/` and `utils/` contain notes and are not importable packages yet.
@@ -155,7 +156,7 @@ Nothing in the import path loads PyTorch. There is no lock file. Historical pins
 
 ## Development stages
 
-Steps 1 through 7 are implemented. Stages 8 through 10 are not.
+Steps 1 through 8 are implemented. Stages 9 and 10 are not.
 
 1. Two-dimensional grid environment. Implemented, including coordinate, route, and joint-action checks.
 2. Dynamic environment and physical models. Implemented as the acceptance model in `docs/physics.md`.
@@ -164,7 +165,7 @@ Steps 1 through 7 are implemented. Stages 8 through 10 are not.
 5. Regional information-demand prediction. Implemented in `RouteDemandPredictor`. A cell record names the task, step, layer, and subject. It does not decide whether a detour is worth flying.
 6. Samplable world model. Implemented in `ExplicitGenerativeModel`. A branch uses the mission transition and does not touch the live environment. It can start from the scenario or from an aligned posterior. It does not decide whether a detour is worth flying.
 7. Small-scale check of deliberate detours. Implemented as the paired comparison in `active_refresh.yaml`. Both detour groups call one posterior decision. A fair direct schedule may also serve the second packet. This is not POMCPOW.
-8. POMCPOW-style belief search.
+8. POMCPOW-style belief search. Implemented as a finite-budget particle tree with observation progressive widening. The checked scenario is `mission_debug.yaml`. Mission risk stays `not_assessed`.
 9. HGT and PPO candidate guidance.
 10. System integration, baselines, and ablation studies.
 
