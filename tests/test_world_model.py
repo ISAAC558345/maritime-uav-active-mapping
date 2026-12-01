@@ -360,3 +360,56 @@ def test_closed_and_nonfinite_branches_do_not_commit() -> None:
     assert origin.time_s == pytest.approx(0.0)
     assert origin.continuation is not None
     assert origin.continuation.world.time_s == pytest.approx(0.0)
+
+
+def test_a_particle_that_emits_no_pilot_cannot_explain_one() -> None:
+    scenario = _debug()
+    model = ExplicitGenerativeModel(scenario)
+    live = PhasedMissionEnv(scenario)
+    view = live.reset(seed=0)
+    belief = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario)).initial_belief()
+    action = mission.actions(
+        mission.stay("uav_0", sense=SenseRequest.PILOT, pilot="buoy_a"),
+        mission.stay("uav_1"),
+    )
+    rich = model.step(model.initial_state(seed=0, branch_id="rich"), action, rng=random.Random(0))
+    pilot = next(item for item in rich.observations.observations if item.layer is MapLayerKind.LINK)
+    assert model.log_likelihood(rich.next_state, pilot) == 0.0
+    poor = model.branch_from_belief(
+        belief,
+        view.resources,
+        rng=random.Random(0),
+        buoy_energy_j={"buoy_a": 0.0, "buoy_b": 10000.0},
+        hypothesis="configured_initial",
+        branch_id="poor",
+    )
+    missed = model.step(poor, action, rng=random.Random(0))
+    assert missed.observations.observations == ()
+    assert missed.next_state.buoy_energy_j == (("buoy_a", 0.0), ("buoy_b", 10000.0))
+    assert model.log_likelihood(missed.next_state, pilot) == -math.inf
+
+    noisy = replace(
+        load_mission_scenario(ROOT / "configs" / "scenarios" / "active_refresh.yaml"),
+        pilot_noise_db=1.0,
+    )
+    noisy_model = ExplicitGenerativeModel(noisy)
+    pilot_action = mission.actions(
+        mission.stay("uav_0", sense=SenseRequest.PILOT, pilot="buoy_b"),
+        mission.stay("uav_1"),
+    )
+    first = noisy_model.step(
+        noisy_model.initial_state(seed=0, branch_id="near"),
+        pilot_action,
+        rng=random.Random(1),
+    )
+    second = noisy_model.step(
+        noisy_model.initial_state(seed=2, branch_id="far"),
+        pilot_action,
+        rng=random.Random(1),
+    )
+    observed = next(item for item in first.observations.observations if item.layer is MapLayerKind.LINK)
+    assert any(item.layer is MapLayerKind.LINK for item in second.observations.observations)
+    own = noisy_model.log_likelihood(first.next_state, observed)
+    other = noisy_model.log_likelihood(second.next_state, observed)
+    assert math.isfinite(own) and math.isfinite(other)
+    assert own > other

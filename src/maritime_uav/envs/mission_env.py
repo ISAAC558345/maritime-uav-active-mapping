@@ -590,11 +590,16 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
     )
     kept = tuple(item for item in observations if item.observer_id not in failed)
     kept_ids = {item.observation_id for item in kept}
-    remembered = tuple(
-        item
-        for item in (trial.sample_contexts or ())
-        if item.observation_id in kept_ids
-    )
+    emitted_ids = {item.observation_id for item in observations}
+    remembered_items: list[SampleContext] = []
+    for item in trial.sample_contexts or ():
+        if item.observation_id in kept_ids:
+            remembered_items.append(item)
+        elif item.observation_id not in emitted_ids:
+            remembered_items.append(item)
+        else:
+            remembered_items.append(SampleContext(item.observation_id, item.ideal, False))
+    remembered = tuple(remembered_items)
     public_events = tuple(
         replace(event, result="voided_by_flight_failure")
         if event.uav_id in failed and event.result == RESULT_SUCCESS
@@ -842,6 +847,17 @@ def _settle_slots(
                     env, trial, slot.uav_id, slot.motion, outcome,
                     observations, step_index, slot.sample_s,
                 )
+            elif outcome.kind == "pilot" and outcome.buoy_id is not None:
+                _mark_unobservable(
+                    trial,
+                    _observation_id(
+                        step_index,
+                        slot.uav_id,
+                        MapLayerKind.LINK.value,
+                        format_link_subject(LinkEndpoint(outcome.buoy_id, slot.uav_id)),
+                        ObservationSource.COMM_PILOT.value,
+                    ),
+                )
 
 
 def _substep(
@@ -1002,6 +1018,16 @@ def _sample(
                     min_horizontal_m=env.mission.radar_min_horizontal_m,
                 )
                 if geometry is None:
+                    _mark_unobservable(
+                        trial,
+                        _observation_id(
+                            step_index,
+                            motion.uav_id,
+                            MapLayerKind.BUOY_POSITION.value,
+                            format_buoy_subject(buoy.buoy_id),
+                            ObservationSource.RADAR.value,
+                        ),
+                    )
                     continue
                 slant, azimuth = geometry
                 _require_noise("radar range", env.mission.radar_range_noise_m)
@@ -1264,6 +1290,13 @@ def _pilot_observation(
         ),
         (outcome.snr_db,),
     )
+
+
+def _mark_unobservable(trial: _Trial, observation_id: str) -> None:
+    """Record an attempted measurement that this transition did not emit."""
+
+    assert trial.sample_contexts is not None
+    trial.sample_contexts.append(SampleContext(observation_id, (), False))
 
 
 def _remember(
