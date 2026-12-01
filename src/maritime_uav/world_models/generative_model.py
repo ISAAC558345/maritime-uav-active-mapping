@@ -340,9 +340,11 @@ class ExplicitGenerativeModel:
 
         A measurement this branch generated keeps that ideal. Later steps copy
         the record, so advancing the world does not change the score.
-        ``received_time_s`` is not the sample time. An observation this branch
-        did not generate is scored against the snapshot at ``state.time_s``.
-        Zero noise gives log mass 0 on a match and ``-inf`` otherwise.
+        ``received_time_s`` is not the sample time. A measurement this
+        transition attempted but did not emit is impossible. An observation
+        id this branch never recorded is scored against the snapshot at
+        ``state.time_s``. Zero noise gives log mass 0 on a match and ``-inf``
+        otherwise.
         """
 
         if not isinstance(state, SimulatedState) or not isinstance(observation, Observation):

@@ -92,7 +92,7 @@ The public task state has no buoy radio ledger. A branch opened at the scenario 
 
 When the scenario has process noise or observation noise, the `rng` argument of `step` reseeds that step's hidden streams and observation streams. The same seed repeats, a different seed can change the future, and two sibling branches do not depend on which one is stepped first. A deterministic scenario does not draw, so that `rng` is left unchanged and a same-seed branch still matches a live reset.
 
-`log_likelihood` uses the ideal measurement saved when the branch generated the observation. Later steps copy that record, so the score stays put after the world moves. An observation this branch did not generate is scored against the snapshot at `state.time_s`. `received_time_s` is the later pilot completion time and does not change the score. With zero noise, a matching value has log probability mass 0, and any other value is `-inf`.
+`log_likelihood` uses the ideal measurement saved when the branch generated the observation. Later steps copy that record, so the score stays put after the world moves. A pilot or radar attempt that this transition did not emit is recorded as impossible, so another particle's copy of that measurement scores `-inf`. An observation id this branch never recorded is scored against the snapshot at `state.time_s`. `received_time_s` is the later pilot completion time and does not change the score. With zero noise, a matching value has log probability mass 0, and any other value is `-inf`. Two emitted pilots with different sample-time ideals give different finite densities when the pilot noise is positive.
 
 ## Active-refresh check
 
