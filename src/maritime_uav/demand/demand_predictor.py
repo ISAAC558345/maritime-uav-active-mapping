@@ -61,8 +61,10 @@ class RouteDemandPredictor:
 
     Events before ``resources.step`` are not emitted. A packet still at its
     buoy needs a future collection by an active UAV. A cached packet stays
-    with its holder and is not collected again. The surviving routes of one
-    task then share weight ``1/n``.
+    with its holder and is not collected again. A route assigned to a UAV is
+    kept only when that UAV is standing on the first remaining cell, so a
+    vehicle that has left the route does not keep a stale suffix. The
+    surviving routes of one task then share weight ``1/n``.
 
     Wind is recorded on every remaining route cell. The collection index also
     records that buoy's position and the buoy-to-UAV link. The upload index
@@ -249,7 +251,19 @@ def _prepare(
             return None
         if not _packet_schedule(route, packet, resources.step):
             return None
-    return _suffix(route, resources.step)
+    suffix = _suffix(route, resources.step)
+    if suffix is None or not _standing_on_suffix(suffix, resources):
+        return None
+    return suffix
+
+
+def _standing_on_suffix(route: TaskRoute, resources: TaskResourceState) -> bool:
+    """A named UAV can fly the suffix only from its first remaining cell."""
+
+    if route.uav_id is None:
+        return True
+    vehicle = next((item for item in resources.uavs if item.uav_id == route.uav_id), None)
+    return vehicle is not None and vehicle.cell == route.cells[0]
 
 
 def _assigned(route: TaskRoute, resources: TaskResourceState, packet: DataPacket) -> bool:
