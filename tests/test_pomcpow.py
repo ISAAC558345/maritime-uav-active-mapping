@@ -13,12 +13,15 @@ from pathlib import Path
 
 import pytest
 
+from dataclasses import replace
+
 from maritime_uav.core.types import (
     BudgetStatus,
     JointAction,
     MapLayerKind,
     PacketLocation,
     SenseRequest,
+    UAVMode,
 )
 from maritime_uav.envs import PhasedMissionEnv, load_mission_scenario
 from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap
@@ -204,11 +207,56 @@ def test_an_impossible_reused_observation_is_not_added() -> None:
         budget,
     )
     planner.plan(belief, view.resources, view.risk)
-    assert planner.zero_weight_rejections == 1
     assert planner.root is not None
-    child = next(iter(planner.root.actions.values())).children
-    assert len(child) == 1
-    assert child[0].belief.particles == [rich.next_state]
+    children = next(iter(planner.root.actions.values())).children
+    assert len(children) == 2
+    assert children[0].public_key != children[1].public_key
+    stored = [particle for child in children for particle in child.belief.particles]
+    assert stored == [rich.next_state, missed.next_state]
+
+
+def test_a_failed_fleet_is_not_searched_further() -> None:
+    scenario = load_mission_scenario(ROOT / "configs" / "scenarios" / "mission_debug.yaml")
+
+    class _Stop(ExplicitGenerativeModel):
+        def __init__(self, loaded) -> None:
+            super().__init__(loaded)
+            self.calls = 0
+
+        def step(self, state, action, *, rng):
+            self.calls += 1
+            sample = super().step(state, action, rng=rng)
+            stopped = replace(
+                sample.next_state,
+                terminated=True,
+                uavs=tuple(replace(uav, mode=UAVMode.FAILED) for uav in sample.next_state.uavs),
+            )
+            return replace(sample, next_state=stopped, terminated=True)
+
+    model = _Stop(scenario)
+    live = PhasedMissionEnv(scenario)
+    view = live.reset(seed=0)
+    belief = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario)).initial_belief()
+    budget = SearchBudget(
+        queries=2,
+        depth=3,
+        particles=1,
+        discount=1.0,
+        exploration=1.0,
+        k_action=1.0,
+        alpha_action=0.0,
+        k_observation=1.0,
+        alpha_observation=0.0,
+        seed=0,
+    )
+    planner = PomcpowPlanner(
+        SpatiotemporalBeliefMap(MapPrior.from_mission(scenario)),
+        model,
+        _PacketProposal(),
+        budget,
+    )
+    planner.plan(belief, view.resources, view.risk)
+    assert model.calls == 2
 
 
 def test_budget_rejects_a_boolean_and_a_blank_limit() -> None:

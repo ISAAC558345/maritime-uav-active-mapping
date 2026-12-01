@@ -493,16 +493,32 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
 
 @dataclass(frozen=True, slots=True)
 class SampleContext:
-    """Ideal measurement saved when a branch observation was drawn.
+    """Ideal measurement saved when one transition drew or refused an observation.
 
-    ``time_s`` on the observation is the sample instant. ``ideal`` is the
-    noise-free value at that instant, before the world advances to the end of
-    the step. ``observable`` is false when the channel could not be measured.
+    ``time_s`` is the sample instant. ``ideal`` is the noise-free value at
+    that instant, before the world advances to the end of the step.
+    ``mode`` is ``received`` when the transition emitted the measurement,
+    ``missing`` when it was attempted and not emitted, and ``failure`` when
+    a flight failure dropped an emission. ``observable`` stays false for the
+    latter two. Layer, subject, source, and observer identify the event
+    without using its continuous value.
     """
 
     observation_id: str
     ideal: tuple[float, ...]
     observable: bool
+    mode: str = ""
+    layer: str = ""
+    subject_id: str = ""
+    source: str = ""
+    time_s: float | None = None
+    observer_id: str = ""
+
+    def __post_init__(self) -> None:
+        if self.mode == "":
+            object.__setattr__(self, "mode", "received" if self.observable else "missing")
+        if self.mode not in {"received", "missing", "failure"}:
+            raise ValueError("observation mode must be received, missing, or failure")
 
 
 @dataclass
@@ -598,7 +614,19 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
         elif item.observation_id not in emitted_ids:
             remembered_items.append(item)
         else:
-            remembered_items.append(SampleContext(item.observation_id, item.ideal, False))
+            remembered_items.append(
+                SampleContext(
+                    item.observation_id,
+                    item.ideal,
+                    False,
+                    "failure",
+                    item.layer,
+                    item.subject_id,
+                    item.source,
+                    item.time_s,
+                    item.observer_id,
+                )
+            )
     remembered = tuple(remembered_items)
     public_events = tuple(
         replace(event, result="voided_by_flight_failure")
@@ -857,6 +885,11 @@ def _settle_slots(
                         format_link_subject(LinkEndpoint(outcome.buoy_id, slot.uav_id)),
                         ObservationSource.COMM_PILOT.value,
                     ),
+                    layer=MapLayerKind.LINK.value,
+                    subject_id=format_link_subject(LinkEndpoint(outcome.buoy_id, slot.uav_id)),
+                    source=ObservationSource.COMM_PILOT.value,
+                    time_s=slot.sample_s,
+                    observer_id=slot.uav_id,
                 )
 
 
@@ -1027,6 +1060,11 @@ def _sample(
                             format_buoy_subject(buoy.buoy_id),
                             ObservationSource.RADAR.value,
                         ),
+                        layer=MapLayerKind.BUOY_POSITION.value,
+                        subject_id=format_buoy_subject(buoy.buoy_id),
+                        source=ObservationSource.RADAR.value,
+                        time_s=trial.world.time_s,
+                        observer_id=motion.uav_id,
                     )
                     continue
                 slant, azimuth = geometry
@@ -1292,11 +1330,32 @@ def _pilot_observation(
     )
 
 
-def _mark_unobservable(trial: _Trial, observation_id: str) -> None:
+def _mark_unobservable(
+    trial: _Trial,
+    observation_id: str,
+    *,
+    layer: str,
+    subject_id: str,
+    source: str,
+    time_s: float | None,
+    observer_id: str,
+) -> None:
     """Record an attempted measurement that this transition did not emit."""
 
     assert trial.sample_contexts is not None
-    trial.sample_contexts.append(SampleContext(observation_id, (), False))
+    trial.sample_contexts.append(
+        SampleContext(
+            observation_id,
+            (),
+            False,
+            "missing",
+            layer,
+            subject_id,
+            source,
+            time_s,
+            observer_id,
+        )
+    )
 
 
 def _remember(
@@ -1309,7 +1368,19 @@ def _remember(
 
     observations.append(observation)
     assert trial.sample_contexts is not None
-    trial.sample_contexts.append(SampleContext(observation.observation_id, ideal, True))
+    trial.sample_contexts.append(
+        SampleContext(
+            observation.observation_id,
+            ideal,
+            True,
+            "received",
+            observation.layer.value,
+            observation.subject_id,
+            observation.source.value,
+            observation.time_s,
+            observation.observer_id,
+        )
+    )
 
 
 def require_finite_outcome(outcome: _Outcome, cumulative: tuple[PropulsionSample, ...]) -> None:

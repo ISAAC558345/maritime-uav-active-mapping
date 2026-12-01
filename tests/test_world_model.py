@@ -21,7 +21,12 @@ from maritime_uav.envs.errors import EpisodeClosedError, IllegalActionError, Phy
 from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap
 from maritime_uav.mapping.prior import MapPrior
 from maritime_uav.runners import assimilate_step
-from maritime_uav.world_models.generative_model import BranchContinuation, ExplicitGenerativeModel
+from maritime_uav.world_models.generative_model import (
+    BranchContinuation,
+    ExplicitGenerativeModel,
+    all_vehicles_failed,
+    public_transition_key,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _MISSION = ROOT / "tests" / "test_mission_delivery.py"
@@ -413,3 +418,84 @@ def test_a_particle_that_emits_no_pilot_cannot_explain_one() -> None:
     other = noisy_model.log_likelihood(second.next_state, observed)
     assert math.isfinite(own) and math.isfinite(other)
     assert own > other
+    own_batch = noisy_model.log_likelihood_batch(first.next_state, (observed,))
+    other_batch = noisy_model.log_likelihood_batch(second.next_state, (observed,))
+    assert math.isfinite(own_batch) and math.isfinite(other_batch)
+    assert own_batch > other_batch
+
+
+def test_a_received_pilot_and_an_empty_batch_reject_each_other() -> None:
+    scenario = _debug()
+    model = ExplicitGenerativeModel(scenario)
+    live = PhasedMissionEnv(scenario)
+    view = live.reset(seed=0)
+    belief = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario)).initial_belief()
+    action = mission.actions(
+        mission.stay("uav_0", sense=SenseRequest.PILOT, pilot="buoy_a"),
+        mission.stay("uav_1"),
+    )
+    rich = model.step(model.initial_state(seed=0, branch_id="rich"), action, rng=random.Random(0))
+    pilot = next(item for item in rich.observations.observations if item.layer is MapLayerKind.LINK)
+    poor = model.branch_from_belief(
+        belief,
+        view.resources,
+        rng=random.Random(0),
+        buoy_energy_j={"buoy_a": 0.0, "buoy_b": 10000.0},
+        hypothesis="configured_initial",
+        branch_id="poor",
+    )
+    missed = model.step(poor, action, rng=random.Random(0))
+    assert model.log_likelihood_batch(rich.next_state, (pilot,)) == 0.0
+    assert model.log_likelihood_batch(rich.next_state, ()) == -math.inf
+    assert model.log_likelihood_batch(missed.next_state, (pilot,)) == -math.inf
+    assert model.log_likelihood_batch(missed.next_state, ()) == 0.0
+    assert public_transition_key(rich.next_state) != public_transition_key(missed.next_state)
+    stayed = model.step(
+        model.initial_state(seed=0, branch_id="stay"),
+        mission.actions(mission.stay("uav_0"), mission.stay("uav_1")),
+        rng=random.Random(0),
+    )
+    collected = model.step(
+        model.initial_state(seed=0, branch_id="got"),
+        _collect(),
+        rng=random.Random(0),
+    )
+    assert public_transition_key(stayed.next_state) != public_transition_key(collected.next_state)
+
+
+def test_every_vehicle_failing_closes_the_branch() -> None:
+    rows, cols = 2, 3
+    motion = mission.helpers.motion(
+        grid_rows=rows,
+        grid_cols=cols,
+        uavs=(("uav_0", GridCoord(0, 0)), ("uav_1", GridCoord(1, 2))),
+        shore_base_cell=GridCoord(0, 0),
+        max_motion_steps=4,
+    )
+    physical = mission.calm(
+        motion=motion,
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=12.0,
+        ground_speed_mps=10.0,
+        prescribed_wind=mission.wind_grid(
+            rows, cols, {(0, 0): (15.0, 0.0), (1, 2): (15.0, 0.0)}
+        ),
+        buoys=(
+            mission.helpers.buoy(
+                "buoy_a", anchor_x_m=50.0, anchor_y_m=-50.0, sigma_m=0.0, radius_m=0.0
+            ),
+        ),
+    )
+    scenario = mission.mission_of(physical, (mission.packet("left", deadline_step=3),))
+    model = ExplicitGenerativeModel(scenario)
+    action = mission.actions(mission.stay("uav_0"), mission.stay("uav_1"))
+    sample = model.step(
+        model.initial_state(seed=0, branch_id="both"),
+        action,
+        rng=random.Random(0),
+    )
+    assert sample.terminated is True
+    assert all_vehicles_failed(sample.next_state)
+    with pytest.raises(EpisodeClosedError):
+        model.step(sample.next_state, action, rng=random.Random(1))

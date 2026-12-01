@@ -28,6 +28,10 @@ from maritime_uav.core.types import (
     TaskResourceState,
     TransitionSample,
 )
+from maritime_uav.world_models.generative_model import (
+    all_vehicles_failed,
+    public_transition_key,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,9 +65,10 @@ class SearchBudget:
 
 @dataclass
 class ObservationNode:
-    """One sampled observation branch and the particles matched to it."""
+    """One continuous batch inside a single public transition result."""
 
     reference: tuple[Observation, ...]
+    public_key: tuple[object, ...]
     belief: BeliefNode
     visits: int = 0
     total_weight: float = 0.0
@@ -138,9 +143,15 @@ class PomcpowPlanner:
         measurement has weight 1.
         """
 
-        log_mass = 0.0
-        for observation in observations:
-            log_mass += self._world_model.log_likelihood(state, observation)
+        batch = getattr(self._world_model, "log_likelihood_batch", None)
+        if batch is None:
+            log_mass = 0.0
+            for observation in observations:
+                log_mass += self._world_model.log_likelihood(state, observation)
+                if log_mass == -math.inf or not math.isfinite(log_mass):
+                    return 0.0
+        else:
+            log_mass = batch(state, observations)
             if log_mass == -math.inf or not math.isfinite(log_mass):
                 return 0.0
         return math.exp(log_mass)
@@ -252,21 +263,26 @@ class PomcpowPlanner:
         rng: random.Random,
     ) -> float:
         observations = tuple(sample.observations.observations)
+        if sample.terminated or sample.truncated or all_vehicles_failed(sample.next_state):
+            return 0.0
+        key = public_transition_key(sample.next_state)
+        group = [child for child in action_node.children if child.public_key == key]
         limit = _widened(
             self.budget.k_observation,
             self.budget.alpha_observation,
             action_node.visits + 1,
         )
-        if len(action_node.children) < limit:
+        if len(group) < limit:
             child = ObservationNode(
                 reference=observations,
+                public_key=key,
                 belief=BeliefNode([sample.next_state]),
                 visits=1,
                 total_weight=1.0,
             )
             action_node.children.append(child)
             return self._continue(child, sample, belief, risk, depth, rng)
-        child = _sample_child(action_node.children, rng)
+        child = _sample_child(group, rng)
         weight = self.observation_weight(sample.next_state, child.reference)
         if weight == 0.0:
             self.zero_weight_rejections += 1
@@ -285,7 +301,11 @@ class PomcpowPlanner:
         depth: int,
         rng: random.Random,
     ) -> float:
-        if sample.terminated or sample.truncated:
+        if (
+            sample.terminated
+            or sample.truncated
+            or all_vehicles_failed(sample.next_state)
+        ):
             return 0.0
         return self._simulate(child.belief, belief, risk, depth + 1, rng)
 
