@@ -26,7 +26,8 @@ from maritime_uav.core.types import (
 from maritime_uav.envs import PhasedMissionEnv, load_mission_scenario
 from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap
 from maritime_uav.mapping.prior import MapPrior
-from maritime_uav.planners.pomcpow import PomcpowPlanner, SearchBudget
+from maritime_uav.planners.pomcpow import PomcpowPlanner, SearchBudget, normalized_log_weights
+from maritime_uav.runners import assimilate_step
 from maritime_uav.world_models.generative_model import ExplicitGenerativeModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,10 @@ class _PacketProposal:
     """Offer collection, upload, or a stay, according to the visible packet."""
 
     def propose(self, belief, resources, risk) -> tuple[JointAction, ...]:
-        del belief, risk
+        if belief.step != resources.step or risk.step != resources.step:
+            raise AssertionError("belief, resources, and risk are not on the same step")
+        if risk.mission_status is not BudgetStatus.NOT_ASSESSED:
+            raise AssertionError("search changed the mission-risk status")
         packet = next(item for item in resources.packets if item.packet_id == "pkt_a")
         stay = mission.actions(mission.stay("uav_0"), mission.stay("uav_1"))
         if packet.location is PacketLocation.AT_BUOY:
@@ -257,6 +261,49 @@ def test_a_failed_fleet_is_not_searched_further() -> None:
     )
     planner.plan(belief, view.resources, view.risk)
     assert model.calls == 2
+
+
+def test_log_domain_keeps_both_positive_weights() -> None:
+    weights = normalized_log_weights((math.log(100.0), math.log(1.0)))
+    assert weights == pytest.approx((100.0 / 101.0, 1.0 / 101.0))
+    assert normalized_log_weights((-math.inf, -math.inf)) is None
+
+
+def test_replanning_requires_the_named_buoy_energy() -> None:
+    scenario = load_mission_scenario(ROOT / "configs" / "scenarios" / "mission_debug.yaml")
+    live = PhasedMissionEnv(scenario)
+    view = live.reset(seed=0)
+    collected = live.step(
+        mission.actions(
+            mission.stay("uav_0", task="pkt_a", sense=SenseRequest.WIND),
+            mission.stay("uav_1"),
+        )
+    )
+    mapper = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario))
+    belief = assimilate_step(
+        mapper,
+        mapper.initial_belief(),
+        collected.observations,
+        next_step=collected.view.resources.step,
+        next_time_s=collected.view.resources.step * mapper.prior.decision_period_s,
+    )
+    planner = PomcpowPlanner(mapper, ExplicitGenerativeModel(scenario), _PacketProposal(), _budget())
+    before = live.mission_snapshot()
+    with pytest.raises(ValueError, match="explicit buoy energy"):
+        planner.plan(belief, collected.view.resources, collected.view.risk)
+    planner.plan(
+        belief,
+        collected.view.resources,
+        collected.view.risk,
+        buoy_energy_j={"buoy_a": 5000.0, "buoy_b": 10000.0},
+        energy_hypothesis="after_collect",
+    )
+    assert live.mission_snapshot() == before
+    assert planner.energy_hypothesis == "after_collect"
+    assert planner.root is not None
+    assert planner.root.particles[0].buoy_energy_hypothesis == "after_collect"
+    assert planner.root.particles[0].buoy_energy_j == (("buoy_a", 5000.0), ("buoy_b", 10000.0))
+    assert collected.view.risk.mission_status is BudgetStatus.NOT_ASSESSED
 
 
 def test_budget_rejects_a_boolean_and_a_blank_limit() -> None:
