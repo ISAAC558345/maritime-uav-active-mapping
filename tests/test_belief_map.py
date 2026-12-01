@@ -25,6 +25,8 @@ from maritime_uav.core.types import (
 )
 from maritime_uav.envs import PhasedMissionEnv, load_mission_scenario
 from maritime_uav.mapping import MapUpdateError, SpatiotemporalBeliefMap, reported_buoy_xy
+from maritime_uav.mapping.belief_map import observation_fingerprint
+from maritime_uav.mapping.filters import ekf_update
 from maritime_uav.mapping.prior import MapPrior
 from maritime_uav.physics.coordinates import cell_center_m
 from maritime_uav.physics.links import LinkEnd, propagation
@@ -60,6 +62,8 @@ def _map(
     anchor: tuple[float, float] = (150.0, -50.0),
     radius_m: float = 10.0,
     buoy_sigma: float = 2.0,
+    radar_range_noise_m: float = 1.0,
+    radar_azimuth_noise_rad: float = 1.0,
 ) -> SpatiotemporalBeliefMap:
     world = mission_helpers.calm(
         motion=_motion(rows, cols),
@@ -88,8 +92,8 @@ def _map(
         world,
         (mission_helpers.packet("pkt"),),
         wind_noise_mps=1.0,
-        radar_range_noise_m=1.0,
-        radar_azimuth_noise_rad=1.0,
+        radar_range_noise_m=radar_range_noise_m,
+        radar_azimuth_noise_rad=radar_azimuth_noise_rad,
         pilot_noise_db=1.0,
     )
     return SpatiotemporalBeliefMap(MapPrior.from_mission(scenario))
@@ -481,3 +485,102 @@ def test_degenerate_radar_does_not_block_the_other_buoy() -> None:
     assert posterior.time_s == pytest.approx(16.0)
     assert next(item for item in posterior.buoys if item.buoy_id == "under").position.observed_at_time_s is None
     assert next(item for item in posterior.buoys if item.buoy_id == "other").position.observed_at_time_s == pytest.approx(10.0)
+
+
+def test_fingerprint_keeps_receive_time_and_exact_values() -> None:
+    earlier = _observation(received_time_s=1.0)
+    later = _observation(received_time_s=1.5)
+    assert observation_fingerprint(earlier) != observation_fingerprint(later)
+    neighbour = math.nextafter(1.0, 2.0)
+    assert format(1.0, ".12g") == format(neighbour, ".12g")
+    assert observation_fingerprint(_observation(value=(1.0, -1.0))) != observation_fingerprint(
+        _observation(value=(neighbour, -1.0))
+    )
+    model = _map()
+    fused = model.update(model.initial_belief(), _batch(earlier))
+    with pytest.raises(MapUpdateError, match="observation_conflict"):
+        model.update(fused, _batch(later))
+
+
+def test_sample_rejects_a_different_decision_step_before_drawing() -> None:
+    model = _map()
+    belief = model.initial_belief()
+    rng = random.Random(3)
+    state = rng.getstate()
+    resources = TaskResourceState(step=4, uavs=(), packets=(), routes=(), visit_counts=None)
+    with pytest.raises(MapUpdateError, match="resources step does not match the belief"):
+        model.sample(belief, resources, branch_id="a", rng=rng)
+    assert rng.getstate() == state
+
+
+def test_assimilate_uses_the_decision_clock() -> None:
+    model = _map()
+    belief = model.initial_belief()
+    with pytest.raises(MapUpdateError, match="non-negative"):
+        model.assimilate(belief, _batch(), next_step=-1, next_time_s=-16.0)
+    with pytest.raises(MapUpdateError, match="decision clock"):
+        model.assimilate(belief, _batch(), next_step=1, next_time_s=10.0)
+    with pytest.raises(MapUpdateError, match="finite"):
+        model.assimilate(belief, _batch(), next_step=1, next_time_s=float("nan"))
+    aged = model.assimilate(belief, _batch(), next_step=1, next_time_s=16.0)
+    assert aged.step == 1
+    assert aged.time_s == pytest.approx(16.0)
+
+
+def test_zero_radius_radar_uses_the_innovation_covariance() -> None:
+    # UAV cell (0, 0) is centred at (50, -50, 50). The anchor is (150, -50, 2).
+    # Radius 0 puts the buoy on that anchor, so the ideal radar reading is
+    # slant sqrt(100^2 + 48^2) and azimuth atan2(100, 0).
+    model = _map(
+        radius_m=0.0,
+        buoy_sigma=2.0,
+        radar_range_noise_m=0.0,
+        radar_azimuth_noise_rad=0.0,
+    )
+    belief = model.initial_belief()
+    prior = belief.buoys[0].position
+    assert prior.mean == (0.0, 0.0)
+    assert prior.covariance == (4.0, 0.0, 0.0, 4.0)
+    slant = math.sqrt(100.0**2 + 48.0**2)
+    azimuth = math.atan2(100.0, 0.0)
+    agreed = _observation(
+        observation_id="radar-fixed",
+        time_s=4.0,
+        source=ObservationSource.RADAR,
+        subject_id="buoy:buoy_a",
+        layer=MapLayerKind.BUOY_POSITION,
+        value=(slant, azimuth),
+    )
+    updated = model.update(belief, _batch(agreed))
+    position = updated.buoys[0].position
+    assert position.mean == (0.0, 0.0)
+    assert position.covariance == prior.covariance
+    assert position.observed_at_step == 0
+    assert position.observed_at_time_s == pytest.approx(4.0)
+    disagreed = _observation(
+        observation_id="radar-moved",
+        time_s=4.0,
+        source=ObservationSource.RADAR,
+        subject_id="buoy:buoy_a",
+        layer=MapLayerKind.BUOY_POSITION,
+        value=(slant + 1.0, azimuth),
+    )
+    with pytest.raises(MapUpdateError, match="deterministic measurement disagrees"):
+        model.update(belief, _batch(disagreed))
+    assert belief.buoys[0].position.observed_at_time_s is None
+    assert belief.seen_observation_ids == ()
+
+
+def test_singular_nonzero_measurement_covariance_is_rejected() -> None:
+    mean = np.zeros(2)
+    covariance = np.eye(2)
+    jacobian = np.array([[1.0, 0.0], [0.0, 0.0]])
+    with pytest.raises(MapUpdateError, match="measurement covariance is singular"):
+        ekf_update(
+            mean,
+            covariance,
+            np.zeros(2),
+            jacobian,
+            np.array([1.0, 0.0]),
+            np.zeros((2, 2)),
+        )

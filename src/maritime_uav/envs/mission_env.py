@@ -12,11 +12,12 @@ residual update. Packet length, a pilot, and action order do not change how
 many times the shared world advances. The physics knots stay on the
 configured grid. Each vehicle records the first time its airspeed exceeds
 the cap. A slot is then settled in the original order: an operation that
-starts at or after that time does not run, and one that already started
-spends only the airtime that occurred. The pilot request does not use the
-buoy radio. At the start of a communication substep the airspeed check runs
-before any slot in that substep opens, so a vehicle that is already outside
-the envelope does not spend buoy energy.
+starts at or after that time does not run, is not linked, and does not spend
+energy. An operation that already started spends only the airtime that
+occurred, using the channel saved when its slot opened. The pilot request
+does not use the buoy radio. At the start of a communication substep the
+airspeed check runs before any slot in that substep opens, so a vehicle that
+is already outside the envelope does not spend buoy energy.
 
 Sense substeps include the configured sample offset, including the end of
 the window. The same knots are used whichever sensor the action requests.
@@ -34,10 +35,14 @@ collections, uploads, and observations from this step are dropped, including
 a transfer that had already finished and a provisional shore receipt. Cache
 it still held at the start of the step is lost. A packet it tried to collect
 stays at the buoy. Energy that had already been drawn is kept, including a
-reply or upload cut off by the breach. Energy for an operation that had not
-started is not drawn. The other vehicle finishes the same step. Numeric
-overflow and invalid geometry abort the trial and leave the committed state
-unchanged. The physical mode still rejects an envelope breach without
+reply or upload cut off by the breach and a finite propulsion cost on the
+breaching substep. Energy for an operation that had not started is not drawn,
+and that operation is not linked. If the breaching substep's rotor power is
+outside the model, the failure is still recorded and that substep is not
+charged. The other vehicle finishes the same step. Numeric overflow under the
+cap, and invalid geometry of an operation that does start, abort the trial
+and leave the committed state unchanged. The physical mode still rejects an
+envelope breach without
 committing. A committed cell change records one arrival, including a vehicle
 that fails after the move has already reached the new cell. A failure that
 leaves the cell unchanged does not.
@@ -46,6 +51,7 @@ leaves the cell unchanged does not.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from maritime_uav.core.types import (
@@ -87,7 +93,7 @@ from maritime_uav.envs.physical_env import (
     _require_samples_finite,
     _zero_energy,
 )
-from maritime_uav.physics.links import LinkDiagnostic
+from maritime_uav.physics.links import LinkClassParameters, LinkDiagnostic, LinkEnd, propagation
 from maritime_uav.physics.propulsion import relative_airspeed, rotor_power_w
 from maritime_uav.physics.random import clone_generator, generator_token, named_generator
 from maritime_uav.physics.timing import sense_substep_durations, substep_durations
@@ -621,6 +627,7 @@ class _OpenedSlot:
     asks: tuple[TransferAsk, ...]
     sample_s: float
     motion: ResolvedMotion
+    resolve: Callable[[TransferAsk], tuple[float | None, bool]]
 
 
 def _fly(
@@ -764,14 +771,16 @@ def _capture_slots(
         if slot.uav_id in refused or slot.uav_id not in motions_by_id:
             continue
         motion = motions_by_id[slot.uav_id]
+        asks, resolve = _asks(env, trial, motion, by_action[slot.uav_id], links)
         scheduled.append(
             _OpenedSlot(
                 uav_id=slot.uav_id,
                 start_s=start,
                 duration_s=slot.duration_s,
-                asks=_asks(env, trial, motion, by_action[slot.uav_id], links),
+                asks=asks,
                 sample_s=now,
                 motion=motion,
+                resolve=resolve,
             )
         )
 
@@ -808,6 +817,7 @@ def _settle_slots(
             uav_rf_power_w=env.mission.uav_rf_power_w,
             buoy_energy_j=trial.buoy_energy,
             cutoff_s=cutoff,
+            link_of=slot.resolve,
         )
         rf[slot.uav_id] += radio
         _require_finite(f"rf energy:{slot.uav_id}", rf[slot.uav_id])
@@ -842,21 +852,8 @@ def _substep(
             continue
         speed = _airspeed(env, trial, motion, phase, index, count)
         _require_finite(f"airspeed:{motion.uav_id}", speed)
-        try:
-            power = rotor_power_w(speed, env.physical.rotor)
-        except OverflowError as exc:
-            raise PhysicalStateError(f"rotor power overflowed: {motion.uav_id}") from exc
-        _require_finite(f"rotor power:{motion.uav_id}", power)
-        try:
-            joule = power * dt_s
-        except OverflowError as exc:
-            raise PhysicalStateError(f"substep energy overflowed: {motion.uav_id}") from exc
-        _require_finite(f"substep energy:{motion.uav_id}", joule)
-        pending.append((motion.uav_id, joule))
-        if phase == "sense" and by_action[motion.uav_id].sense in _SENSE_ACTIVE:
-            sensor[motion.uav_id] += env.mission.sensor_power_w * dt_s
-            _require_finite(f"sensor energy:{motion.uav_id}", sensor[motion.uav_id])
-        if speed > env.physical.max_airspeed_mps:
+        over_cap = speed > env.physical.max_airspeed_mps
+        if over_cap:
             failed[motion.uav_id] = phase
             failed_at.setdefault(motion.uav_id, trial.world.time_s)
             failure_infos.append(
@@ -870,6 +867,30 @@ def _substep(
                     ),
                 )
             )
+        try:
+            power = rotor_power_w(speed, env.physical.rotor)
+        except OverflowError as exc:
+            if over_cap:
+                continue
+            raise PhysicalStateError(f"rotor power overflowed: {motion.uav_id}") from exc
+        if not math.isfinite(power):
+            if over_cap:
+                continue
+            raise PhysicalStateError(f"rotor power is not finite: {motion.uav_id}")
+        try:
+            joule = power * dt_s
+        except OverflowError as exc:
+            if over_cap:
+                continue
+            raise PhysicalStateError(f"substep energy overflowed: {motion.uav_id}") from exc
+        if not math.isfinite(joule):
+            if over_cap:
+                continue
+            raise PhysicalStateError(f"substep energy is not finite: {motion.uav_id}")
+        pending.append((motion.uav_id, joule))
+        if phase == "sense" and by_action[motion.uav_id].sense in _SENSE_ACTIVE:
+            sensor[motion.uav_id] += env.mission.sensor_power_w * dt_s
+            _require_finite(f"sensor energy:{motion.uav_id}", sensor[motion.uav_id])
     phase_index = _PHASE_INDEX[phase]
     for uav_id, joule in pending:
         updated = buckets[uav_id][phase_index] + joule
@@ -996,21 +1017,33 @@ def _asks(
     motion: ResolvedMotion,
     action: UAVAction,
     links: list[LinkDiagnostic],
-) -> tuple[TransferAsk, ...]:
+) -> tuple[tuple[TransferAsk, ...], Callable[[TransferAsk], tuple[float | None, bool]]]:
+    """Schedule asks and freeze the slot-open geometry without evaluating it.
+
+    The link is evaluated later, and only for an ask that actually starts.
+    The saved geometry is the channel at slot open, not the channel after the
+    world has advanced to the end of the phase.
+    """
+
     packets = {item.packet_id: item for item in trial.packets}
     asks: list[TransferAsk] = []
+    saved: dict[int, _SavedLink] = {}
+
+    def schedule(ask: TransferAsk, direction: str, remote_id: str) -> None:
+        saved[id(ask)] = _save_link(trial.world, motion, direction, remote_id)
+        asks.append(ask)
+
     pilot = action.pilot_buoy_id if type(action.pilot_buoy_id) is str else None
     if action.sense is SenseRequest.PILOT or pilot is not None:
         assert pilot is not None
-        snr, in_range = _gate(trial.world, motion, "buoy_to_uav", pilot, links)
-        asks.append(
+        schedule(
             TransferAsk(
                 kind="pilot",
                 packet_id=None,
                 buoy_id=pilot,
                 size_bits=1,
-                snr_db=snr,
-                in_range=in_range,
+                snr_db=None,
+                in_range=True,
                 direction="buoy_to_uav",
                 transmitter_kind="buoy",
                 transmitter_id=pilot,
@@ -1018,20 +1051,21 @@ def _asks(
                 receiver_id=motion.uav_id,
                 buoy_tx_seconds=env.mission.pilot_response_s,
                 occupy_seconds=env.mission.pilot_request_s + env.mission.pilot_response_s,
-            )
+            ),
+            "buoy_to_uav",
+            pilot,
         )
     if action.task_packet_id is not None:
         packet = packets[action.task_packet_id]
         seconds = transmission_seconds(packet.size_bits, env.mission.bit_rate_bps)
-        snr, in_range = _gate(trial.world, motion, "buoy_to_uav", packet.source_buoy_id, links)
-        asks.append(
+        schedule(
             TransferAsk(
                 kind="collect",
                 packet_id=packet.packet_id,
                 buoy_id=packet.source_buoy_id,
                 size_bits=packet.size_bits,
-                snr_db=snr,
-                in_range=in_range,
+                snr_db=None,
+                in_range=True,
                 direction="buoy_to_uav",
                 transmitter_kind="buoy",
                 transmitter_id=packet.source_buoy_id,
@@ -1039,20 +1073,21 @@ def _asks(
                 receiver_id=motion.uav_id,
                 buoy_tx_seconds=seconds,
                 occupy_seconds=seconds,
-            )
+            ),
+            "buoy_to_uav",
+            packet.source_buoy_id,
         )
     for packet_id in action.upload_packet_ids:
         packet = packets[packet_id]
         seconds = transmission_seconds(packet.size_bits, env.mission.bit_rate_bps)
-        snr, in_range = _gate(trial.world, motion, "uav_to_shore", SHORE_BASE_ID, links)
-        asks.append(
+        schedule(
             TransferAsk(
                 kind="upload",
                 packet_id=packet.packet_id,
                 buoy_id=None,
                 size_bits=packet.size_bits,
-                snr_db=snr,
-                in_range=in_range,
+                snr_db=None,
+                in_range=True,
                 direction="uav_to_shore",
                 transmitter_kind="uav",
                 transmitter_id=motion.uav_id,
@@ -1060,31 +1095,108 @@ def _asks(
                 receiver_id=SHORE_BASE_ID,
                 buoy_tx_seconds=0.0,
                 occupy_seconds=seconds,
-            )
+            ),
+            "uav_to_shore",
+            SHORE_BASE_ID,
         )
-    return tuple(asks)
+
+    def resolve(ask: TransferAsk) -> tuple[float | None, bool]:
+        return _evaluate_saved(saved[id(ask)], links)
+
+    return (tuple(asks), resolve)
 
 
-def _gate(
+@dataclass(frozen=True, slots=True)
+class _SavedLink:
+    """Geometry and residual captured when a slot opens."""
+
+    direction: str
+    remote_id: str
+    tx_xyz: tuple[float, float, float]
+    rx_xyz: tuple[float, float, float]
+    tx_aim_xyz: tuple[float, float, float] | None
+    rx_aim_xyz: tuple[float, float, float] | None
+    residual_db: float
+    time_s: float
+    uav_id: str
+    uav_cell: object
+    link: LinkClassParameters
+    min_distance_m: float
+    max_distance_m: float
+    transmitter: LinkEnd
+    receiver: LinkEnd
+
+
+def _save_link(
     world: PhysicalWorld,
     motion: ResolvedMotion,
     direction: str,
     remote_id: str,
-    links: list[LinkDiagnostic],
-) -> tuple[float | None, bool]:
+) -> _SavedLink:
+    cell_index = world.cell_index(motion.end)
     if direction == "buoy_to_uav":
         buoy = next(item for item in world.buoys if item.buoy_id == remote_id)
         tx_xyz = buoy.position_m()
         rx_xyz = world.uav_xyz(motion.end)
+        tx_aim = None
+        rx_aim = (buoy.anchor_x_m, buoy.anchor_y_m, buoy.antenna_height_m)
+        link = world.buoy_link
+        transmitter = LinkEnd("buoy", buoy.buoy_id)
+        receiver = LinkEnd("uav", motion.uav_id)
     else:
         tx_xyz = world.uav_xyz(motion.end)
         rx_xyz = world.shore_xyz()
-    distance = math.dist(tx_xyz, rx_xyz)
+        tx_aim = rx_xyz
+        rx_aim = None
+        link = world.shore_link
+        transmitter = LinkEnd("uav", motion.uav_id)
+        receiver = LinkEnd("shore", SHORE_BASE_ID)
+    return _SavedLink(
+        direction=direction,
+        remote_id=remote_id,
+        tx_xyz=tx_xyz,
+        rx_xyz=rx_xyz,
+        tx_aim_xyz=tx_aim,
+        rx_aim_xyz=rx_aim,
+        residual_db=world._residual(direction, remote_id, cell_index),
+        time_s=world.time_s,
+        uav_id=motion.uav_id,
+        uav_cell=motion.end,
+        link=link,
+        min_distance_m=world.min_distance_m,
+        max_distance_m=world.max_distance_m,
+        transmitter=transmitter,
+        receiver=receiver,
+    )
+
+
+def _evaluate_saved(
+    saved: _SavedLink,
+    links: list[LinkDiagnostic],
+) -> tuple[float | None, bool]:
+    distance = math.dist(saved.tx_xyz, saved.rx_xyz)
     if not math.isfinite(distance) or distance == 0.0:
-        raise PhysicalStateError(f"link distance is not usable:{direction}:{remote_id}")
-    if distance < world.min_distance_m or distance > world.max_distance_m:
+        raise PhysicalStateError(
+            f"link distance is not usable:{saved.direction}:{saved.remote_id}"
+        )
+    if distance < saved.min_distance_m or distance > saved.max_distance_m:
         return (None, False)
-    diagnostic = world.measure_one(motion, direction, remote_id)
+    diagnostic = propagation(
+        direction=saved.direction,
+        transmitter=saved.transmitter,
+        receiver=saved.receiver,
+        uav_id=saved.uav_id,
+        uav_cell=saved.uav_cell,
+        time_s=saved.time_s,
+        tx_xyz=saved.tx_xyz,
+        rx_xyz=saved.rx_xyz,
+        tx_aim_xyz=saved.tx_aim_xyz,
+        rx_aim_xyz=saved.rx_aim_xyz,
+        residual_db=saved.residual_db,
+        link=saved.link,
+        min_distance_m=saved.min_distance_m,
+        max_distance_m=saved.max_distance_m,
+    )
     links.append(diagnostic)
     return (diagnostic.snr_db, True)
 

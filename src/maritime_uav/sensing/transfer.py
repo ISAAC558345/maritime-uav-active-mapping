@@ -9,7 +9,8 @@ advance wind, buoys, or residuals.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 from maritime_uav.envs.errors import PhysicalStateError
 
@@ -22,6 +23,7 @@ RESULT_RESERVED = "reserved"
 RESULT_NOT_STARTED = "not_started"
 RESULT_INTERRUPTED = "interrupted"
 _TIME_EPS = 1e-12
+_JOULE_TOL = 1e-9
 
 
 def transmission_seconds(size_bits: int, bit_rate_bps: float) -> float:
@@ -99,6 +101,7 @@ def plan_slot(
     uav_rf_power_w: float,
     buoy_energy_j: dict[str, float],
     cutoff_s: float | None = None,
+    link_of: Callable[[TransferAsk], tuple[float | None, bool]] | None = None,
 ) -> tuple[tuple[TransferOutcome, ...], float]:
     """Walk asks in order. Return outcomes and the UAV radio energy in joules.
 
@@ -109,7 +112,10 @@ def plan_slot(
     request does not use the buoy radio; only the reply that was actually on
     the air does. The buoy ledger is reduced by that executed reply. The gate
     still requires the buoy to hold the full requested reply before an ask is
-    admitted. A later rejection of the whole step discards the ledger.
+    admitted. A remainder within ``1e-9`` J of that full reply is admitted,
+    and a tinier negative ledger is stored as zero. A later rejection of the
+    whole step discards the ledger. ``link_of`` is called only for an ask
+    that starts, after the cutoff check and before range, SNR, and energy.
     """
 
     cursor = 0.0
@@ -121,9 +127,16 @@ def plan_slot(
             continue
         start = slot_start_s + cursor
         end = start + ask.occupy_seconds
+        if cutoff_s is not None and start >= cutoff_s - _TIME_EPS:
+            cursor += ask.occupy_seconds
+            outcomes.append(_outcome(ask, RESULT_NOT_STARTED, start, 0.0, 0.0))
+            continue
         if cursor + ask.occupy_seconds > usable + 1e-9:
             outcomes.append(_outcome(ask, RESULT_SLOT, start, 0.0, 0.0))
             continue
+        if link_of is not None:
+            snr_db, in_range = link_of(ask)
+            ask = replace(ask, snr_db=snr_db, in_range=in_range)
         if not ask.in_range:
             outcomes.append(_outcome(ask, RESULT_RANGE, start, 0.0, 0.0))
             continue
@@ -132,13 +145,10 @@ def plan_slot(
         full_buoy = buoy_tx_power_w * ask.buoy_tx_seconds
         if ask.buoy_id is not None and full_buoy > 0.0:
             remaining = buoy_energy_j.get(ask.buoy_id)
-            if remaining is None or remaining < full_buoy:
+            if remaining is None or remaining + _JOULE_TOL < full_buoy:
                 outcomes.append(_outcome(ask, RESULT_ENERGY, start, 0.0, 0.0))
                 continue
         cursor += ask.occupy_seconds
-        if cutoff_s is not None and start >= cutoff_s - _TIME_EPS:
-            outcomes.append(_outcome(ask, RESULT_NOT_STARTED, start, 0.0, 0.0))
-            continue
         occupy_ran = _seconds_before(start, end, cutoff_s)
         reply_ran = 0.0
         if ask.buoy_tx_seconds > 0.0:
@@ -147,7 +157,10 @@ def plan_slot(
         buoy_joule = buoy_tx_power_w * reply_ran
         radio = uav_rf_power_w * occupy_ran if ask.kind == "upload" else 0.0
         if ask.buoy_id is not None and buoy_joule > 0.0:
-            buoy_energy_j[ask.buoy_id] = buoy_energy_j[ask.buoy_id] - buoy_joule
+            updated = buoy_energy_j[ask.buoy_id] - buoy_joule
+            if -_JOULE_TOL < updated < 0.0:
+                updated = 0.0
+            buoy_energy_j[ask.buoy_id] = updated
         completed = occupy_ran >= ask.occupy_seconds - _TIME_EPS
         if completed:
             snr = ask.snr_db if ask.snr_db is not None else 0.0

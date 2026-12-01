@@ -144,11 +144,11 @@ def ekf_update(
     )
     if not np.all(np.isfinite(innovation)) or not np.all(np.isfinite(variance)):
         raise MapUpdateError("measurement variance is not finite")
-    if np.all(np.abs(variance) <= 1e-15) and np.all(np.abs(covariance) <= 1e-15):
-        if np.all(np.abs(innovation) <= 1e-8):
+    scale = jacobian @ covariance @ jacobian.T + variance
+    if float(np.max(np.abs(scale))) <= 1e-15:
+        if float(np.max(np.abs(innovation))) <= 1e-8:
             return mean.copy(), covariance.copy()
         raise MapUpdateError("deterministic measurement disagrees")
-    scale = jacobian @ covariance @ jacobian.T + variance
     try:
         gain = np.linalg.solve(scale, jacobian @ covariance).T
     except np.linalg.LinAlgError as exc:

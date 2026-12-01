@@ -46,6 +46,9 @@ from maritime_uav.sensing.transfer import (
     RESULT_NOT_STARTED,
     RESULT_RANGE,
     RESULT_SLOT,
+    RESULT_SUCCESS,
+    TransferAsk,
+    plan_slot,
     transmission_seconds,
 )
 
@@ -809,3 +812,177 @@ def test_mission_debug_file_collects_then_delivers() -> None:
     assert env.mission_snapshot() == other.mission_snapshot()
     assert left_0.observations == right_0.observations
     assert left_1.reward == right_1.reward
+
+
+def _reply(kind: str, occupy: float, buoy_seconds: float) -> TransferAsk:
+    return TransferAsk(
+        kind=kind,
+        packet_id=None if kind == "pilot" else "pkt",
+        buoy_id=None if kind == "upload" else "buoy_a",
+        size_bits=1 if kind == "pilot" else 40,
+        snr_db=0.0,
+        in_range=True,
+        direction="uav_to_shore" if kind == "upload" else "buoy_to_uav",
+        transmitter_kind="uav" if kind == "upload" else "buoy",
+        transmitter_id="uav_0" if kind == "upload" else "buoy_a",
+        receiver_kind="shore" if kind == "upload" else "uav",
+        receiver_id=SHORE_BASE_ID if kind == "upload" else "uav_0",
+        buoy_tx_seconds=buoy_seconds,
+        occupy_seconds=occupy,
+    )
+
+
+def test_exact_buoy_energy_completes_the_reply() -> None:
+    # 1 W times a 0.4 s reply is 0.4 J. That balance completes and lands on zero.
+    ledger = {"buoy_a": 0.4}
+    outcomes, radio = plan_slot(
+        (_reply("collect", 0.4, 0.4),),
+        slot_start_s=0.0,
+        slot_duration_s=1.0,
+        control_summary_s=0.0,
+        snr_threshold_db=0.0,
+        buoy_tx_power_w=1.0,
+        uav_rf_power_w=2.0,
+        buoy_energy_j=ledger,
+    )
+    assert outcomes[0].result == RESULT_SUCCESS
+    assert outcomes[0].energy_j == pytest.approx(0.4)
+    assert ledger["buoy_a"] == 0.0
+    assert radio == 0.0
+    short = {"buoy_a": 0.399}
+    rejected, _ = plan_slot(
+        (_reply("collect", 0.4, 0.4),),
+        slot_start_s=0.0,
+        slot_duration_s=1.0,
+        control_summary_s=0.0,
+        snr_threshold_db=0.0,
+        buoy_tx_power_w=1.0,
+        uav_rf_power_w=2.0,
+        buoy_energy_j=short,
+    )
+    assert rejected[0].result == RESULT_ENERGY
+    assert short["buoy_a"] == 0.399
+
+
+def test_not_started_ask_does_not_evaluate_its_link() -> None:
+    seen: list[str] = []
+
+    def link_of(ask: TransferAsk) -> tuple[float | None, bool]:
+        seen.append(ask.kind)
+        if ask.kind == "upload":
+            raise PhysicalStateError("link distance is not usable:uav_to_shore:shore_base")
+        return (0.0, True)
+
+    outcomes, _radio = plan_slot(
+        (_reply("pilot", 1.0, 0.8), _reply("upload", 1.0, 0.0)),
+        slot_start_s=10.0,
+        slot_duration_s=3.0,
+        control_summary_s=0.0,
+        snr_threshold_db=-1000.0,
+        buoy_tx_power_w=1.0,
+        uav_rf_power_w=2.0,
+        buoy_energy_j={"buoy_a": 10.0},
+        cutoff_s=11.0,
+        link_of=link_of,
+    )
+    assert seen == ["pilot"]
+    assert outcomes[0].result == RESULT_SUCCESS
+    assert outcomes[1].result == RESULT_NOT_STARTED
+    assert outcomes[1].energy_j == 0.0
+    assert outcomes[1].start_s == pytest.approx(11.0)
+
+
+def test_unstarted_zero_shore_link_does_not_roll_the_step_back() -> None:
+    physical = calm(
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=12.0,
+        altitude_m=15.0,
+        shore_antenna_height_m=15.0,
+        motion=helpers.motion(
+            uavs=(("uav_0", GridCoord(2, 2)), ("uav_1", GridCoord(0, 0))),
+            shore_base_cell=GridCoord(2, 2),
+        ),
+    )
+    cached = packet(
+        "cached",
+        location=PacketLocation.IN_UAV_CACHE,
+        holder_id="uav_0",
+        deadline_step=5,
+        size_bits=100,
+    )
+    env = PhasedMissionEnv(
+        mission_of(
+            physical,
+            (cached,),
+            buoy_energy_j=2.0,
+            pilot_request_s=0.2,
+            pilot_response_s=0.8,
+        )
+    )
+    env.reset(seed=0)
+    with _gust_from(11.0):
+        result = env.step(
+            actions(stay("uav_0", pilot="buoy_a", uploads=("cached",)), stay("uav_1"))
+        )
+    assert result.failure is not None
+    assert "OUT_OF_FLIGHT_ENVELOPE:uav_0:communicate:11.0:" in result.failure.detail
+    assert result.view.resources.step == 1
+    assert result.reward == 0.0
+    upload = next(event for event in env.comm_events() if event.kind == "upload")
+    pilot = next(event for event in env.comm_events() if event.kind == "pilot")
+    assert upload.start_s == pytest.approx(11.0)
+    assert upload.energy_j == pytest.approx(0.0)
+    assert upload.result == RESULT_NOT_STARTED
+    assert pilot.energy_j == pytest.approx(0.8)
+    assert dict(env.mission_costs().buoy_remaining_j)["buoy_a"] == pytest.approx(1.2)
+    assert result.view.resources.packets[0].location is PacketLocation.LOST
+
+
+def test_overspeed_outside_the_power_model_is_still_a_flight_failure() -> None:
+    physical = calm(
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=12.0,
+        max_physics_dt_s=1.0,
+    )
+    env = PhasedMissionEnv(mission_of(physical, (packet("left", deadline_step=5),)))
+    env.reset(seed=0)
+
+    def huge(world, motion, *, phase, segment_index, segment_count):
+        del phase, segment_index, segment_count
+        if motion.uav_id == "uav_0":
+            return (1.0e308, 0.0)
+        return (0.0, 0.0)
+
+    with patch.object(PhysicalWorld, "wind_for", huge):
+        result = env.step(actions(stay("uav_0"), stay("uav_1")))
+    assert result.failure is not None
+    assert result.failure.detail.startswith("OUT_OF_FLIGHT_ENVELOPE:uav_0:move:0.0:")
+    assert result.view.resources.step == 1
+    failed = next(item for item in env.mission_costs().propulsion.last_step if item.uav_id == "uav_0")
+    assert failed.move_j == 0.0
+    assert failed.communicate_j == 0.0
+
+
+def test_power_overflow_under_the_cap_leaves_the_step_uncommitted() -> None:
+    physical = calm(
+        sense_duration_s=0.0,
+        communicate_duration_s=4.0,
+        max_airspeed_mps=1.0e308,
+        max_physics_dt_s=1.0,
+    )
+    env = PhasedMissionEnv(mission_of(physical, (packet("left", deadline_step=5),)))
+    env.reset(seed=0)
+    before = env.mission_snapshot()
+
+    def huge(world, motion, *, phase, segment_index, segment_count):
+        del segment_index, segment_count
+        if phase == "communicate" and motion.uav_id == "uav_0":
+            return (1.0e308, 0.0)
+        return (0.0, 0.0)
+
+    with patch.object(PhysicalWorld, "wind_for", huge):
+        with pytest.raises(PhysicalStateError, match="rotor power overflowed: uav_0"):
+            env.step(actions(stay("uav_0"), stay("uav_1")))
+    assert env.mission_snapshot() == before
