@@ -7,9 +7,18 @@ Expected deliveries are the packet table: 100 bits at importance 1 is reward
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-from maritime_uav.experiments.active_refresh import load_refresh_scenario, run_study
+from maritime_uav.experiments.active_refresh import (
+    PLANNING_SEEDS,
+    _Rollout,
+    _choose,
+    _run,
+    load_refresh_scenario,
+    run_study,
+)
 
 
 def test_paired_refresh_changes_only_the_later_assignment() -> None:
@@ -31,15 +40,24 @@ def test_paired_refresh_changes_only_the_later_assignment() -> None:
     ]
 
     study = run_study(scenario)
-    assert study.choice == "detour"
-    assert study.direct.reward == 100.0
-    assert study.direct.delivered_bits == 100
+    assert study.choice == "direct"
+    assert len(study.direct.positions) == len(study.detour_use.positions) == 10
+    assert study.direct.positions[2][1] == ("uav_1", 0, 2)
+    assert study.direct.reward == 400.0
+    assert study.direct.delivered_bits == 200
+    assert study.direct.assignment == "fixed_service"
     assert study.detour_use.reward == 400.0
     assert study.detour_use.delivered_bits == 200
     assert study.detour_use.assignment == "collect_pkt_b"
     assert study.detour_mask.reward == 100.0
     assert study.detour_mask.delivered_bits == 100
     assert study.detour_mask.assignment == "idle"
+    assert study.fused_minus_masked == 300.0
+    assert study.fused_minus_direct == 0.0
+    assert study.planning_seeds == PLANNING_SEEDS
+    assert scenario.physical.motion.seed not in PLANNING_SEEDS
+    assert study.planning_direct_reward == 1200.0
+    assert study.planning_detour_reward == 600.0
     assert study.detour_use.positions == study.detour_mask.positions
     assert study.direct.pilot_joules == 0.0
     assert study.detour_use.pilot_joules == pytest.approx(0.2)
@@ -63,3 +81,32 @@ def test_paired_refresh_changes_only_the_later_assignment() -> None:
     mask_move = tuple(item[1] for item in study.detour_mask.propulsion_j)
     assert use_move == mask_move
     assert use_move[0] > 0.0
+
+
+def test_both_detour_groups_obey_one_refusing_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_Rollout, "predicts_collection", lambda self, belief=None: False)
+    scenario = load_refresh_scenario()
+    use = _run(scenario, "detour_use")
+    mask = _run(scenario, "detour_mask")
+    assert use.assignment == "idle"
+    assert mask.assignment == "idle"
+    assert use.reward == 100.0
+    assert mask.reward == 100.0
+    assert use.delivered_bits == 100
+    assert mask.delivered_bits == 100
+    assert use.positions == mask.positions
+    assert use.pilot_joules == pytest.approx(0.2)
+    assert mask.pilot_joules == pytest.approx(0.2)
+
+
+def test_opening_choice_ignores_the_live_seed() -> None:
+    scenario = load_refresh_scenario()
+    shifted = replace(
+        scenario,
+        physical=replace(
+            scenario.physical,
+            motion=replace(scenario.physical.motion, seed=8),
+        ),
+    )
+    assert shifted.physical.motion.seed not in PLANNING_SEEDS
+    assert _choose(scenario) == _choose(shifted)
