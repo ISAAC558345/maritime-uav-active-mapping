@@ -206,16 +206,19 @@ class LayerEstimate:
     """Posterior record for one map item.
 
     ``covariance`` is stored row-major and is the uncertainty record. An
-    encoder embedding must not replace it. ``observed_at_step`` and ``source``
-    refer to the last real observation. Aging changes the estimate without
-    erasing that observation identity, and without marking every layer of a
-    cell as known.
+    encoder embedding must not replace it. ``observed_at_step``,
+    ``observed_at_time_s``, and ``source`` refer to the last direct
+    observation of this record. Correlation may shrink a neighbour's
+    covariance without changing those three fields. Aging changes the estimate
+    and the posterior clock without erasing that observation identity, and
+    without marking every layer of a cell as known.
     """
 
     mean: tuple[float, ...]
     covariance: tuple[float, ...]
     observed_at_step: int | None
     source: ObservationSource
+    observed_at_time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,10 +271,34 @@ class LinkTruth:
 
 @dataclass(frozen=True, slots=True)
 class LinkBelief:
-    """GP-Kalman posterior for one designated link."""
+    """Residual posterior for one direction, remote object, and UAV cell.
+
+    ``endpoint.peer_id`` is ``cell:{row}:{col}``. An observation still names
+    the buoy and the observing vehicle in its own subject id.
+    """
 
     endpoint: LinkEndpoint
     estimate: LayerEstimate
+    direction: str = "buoy_to_uav"
+    cell: GridCoord | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LinkFieldBelief:
+    """Joint residual posterior for one direction and one remote object.
+
+    ``cells`` and the covariance use the scenario's row-major cell order.
+    Only a cell that is directly measured changes its observation time.
+    """
+
+    direction: str
+    remote_id: str
+    cells: tuple[GridCoord, ...]
+    mean_db: tuple[float, ...]
+    covariance: tuple[float, ...]
+    observed_at_step: tuple[int | None, ...]
+    observed_at_time_s: tuple[float | None, ...]
+    source: tuple[ObservationSource, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,6 +386,10 @@ class BeliefState:
     """Shared probabilistic map: wind, identified buoys, and designated links.
 
     This object contains no true buoy offset, true wind, or true link quality.
+    ``time_s`` is the posterior clock. Each record's ``observed_at_time_s`` is
+    the last direct measurement of that record and may be earlier.
+    ``wind_covariance_east`` and ``wind_covariance_north`` are the row-major
+    joint covariances. Per-cell records store the matching marginal.
     """
 
     information_class: ClassVar[str] = "map_posterior"
@@ -367,6 +398,11 @@ class BeliefState:
     buoys: tuple[BuoyBelief, ...]
     links: tuple[LinkBelief, ...]
     seen_observation_ids: tuple[str, ...]
+    time_s: float | None = None
+    wind_covariance_east: tuple[float, ...] = ()
+    wind_covariance_north: tuple[float, ...] = ()
+    link_fields: tuple[LinkFieldBelief, ...] = ()
+    observation_fingerprints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

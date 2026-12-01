@@ -6,7 +6,7 @@ Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
 
 ## Status
 
-**Grid motion, the physical model, and phased sensing and delivery are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. Mapping, demand prediction, the world model, belief search, and learning are not implemented.
+**Grid motion, the physical model, phased sensing and delivery, and the shared probabilistic map are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. The map keeps one posterior for both vehicles: a spatiotemporal Kalman filter for wind and link residuals, and an EKF for each buoy. Demand prediction, the world model, belief search, and learning are not implemented.
 
 Public repository: https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -70,7 +70,7 @@ The shared scheduler holds the map. Search and the world model alternate on simu
 
 ## What is not implemented
 
-- GP–Kalman and EKF updates, demand calculation, and the generative model. Mission observations are returned to the caller and are not fused into a posterior.
+- Demand calculation and the generative model. Mission observations are returned to the caller. The runner fuses them; the environment does not store the posterior.
 - Risk assessment, return-home probability, and continuous separation. The mission-risk limit is retained with status `not_assessed`.
 - POMCPOW search, the HGT encoder, the MLP value head, and PPO proposals.
 - Training, evaluation, baselines, and ablation studies.
@@ -120,17 +120,17 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/envs/` | Grid motion, the physical environment, and the phased mission. |
 | `src/maritime_uav/physics/` | Coordinates, wind, buoys, rotor power, and links. |
 | `src/maritime_uav/sensing/` | Future phased sensing and communication records. Notes only. |
-| `src/maritime_uav/mapping/` | GP–Kalman wind and links, EKF buoy positions. Scaffold only. |
+| `src/maritime_uav/mapping/` | GP–Kalman wind and links, EKF buoy positions. |
 | `src/maritime_uav/demand/` | Explicit route-and-history demand. Scaffold only. |
 | `src/maritime_uav/world_models/` | Branch generative model and observation likelihood. Scaffold only. |
 | `src/maritime_uav/planners/` | POMCPOW-style search that commits the joint action. Scaffold only. |
 | `src/maritime_uav/models/` | HGT encoder and MLP value head. Scaffold only. |
 | `src/maritime_uav/policies/` | PPO candidate proposals. Scaffold only. |
 | `src/maritime_uav/safety/` | Risk, return, and resource checks. Scaffold only. |
-| `src/maritime_uav/runners/` | Future interaction, training, and evaluation organization. |
+| `src/maritime_uav/runners/` | Belief cycle between committed steps. Training and evaluation are later. |
 | `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
 | `scripts/` | Headless motion, physical, and mission checks. |
-| `tests/` | Motion, physical, and delivery acceptance tests. Mapping, search, and learning are not covered. |
+| `tests/` | Motion, physical, delivery, and belief-map acceptance tests. Search and learning are not covered. |
 | `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
 
 `physics/` and `sensing/` are importable. `runners/` and `utils/` contain notes and are not importable packages yet.
@@ -151,12 +151,12 @@ Nothing in the import path loads PyTorch. There is no lock file. Historical pins
 
 ## Development stages
 
-Steps 1, 2, and 3 are implemented. Stages 4 through 10 are not.
+Steps 1, 2, 3, and 4 are implemented. Stages 5 through 10 are not.
 
 1. Two-dimensional grid environment. Implemented, including coordinate, route, and joint-action checks.
 2. Dynamic environment and physical models. Implemented as the acceptance model in `docs/physics.md`.
 3. Phased sensing, communication, and data delivery. Implemented in `PhasedMissionEnv`. The debug path collects on step 0 and delivers on step 1.
-4. Probabilistic map, aging, and sharing.
+4. Probabilistic map, aging, and sharing. Implemented in `SpatiotemporalBeliefMap`. The mission environment still returns an empty belief; `assimilate_step` builds the next posterior from the observation batch.
 5. Regional information-demand prediction.
 6. Samplable world model.
 7. Small-scale check of deliberate detours.

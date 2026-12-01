@@ -1,6 +1,6 @@
 # Testing
 
-`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. `tests/test_mission_delivery.py` checks step indexing, on-time reward, ownership, sensor layers, slot gates, whole-step flight failure, and atomic rejection. Map aging, observation fusion, demand, search, and risk probability are not covered.
+`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. `tests/test_mission_delivery.py` checks step indexing, on-time reward, ownership, sensor layers, slot gates, whole-step flight failure, and atomic rejection. `tests/test_belief_map.py` checks the shared Kalman and EKF updates. Demand, search, and risk probability are not covered.
 
 ## Run
 
@@ -22,6 +22,8 @@ The reset and numeric-validation fix was checked with the same interpreter. `pyt
 The sensing and delivery commit was checked with the same interpreter. `pytest -q` reported `66 passed`. The motion script still printed the two-step snapshot. The physical script's two captured outputs matched at 3055 bytes. `run_mission_check.py` collected `pkt_a` on step 0 with reward 0 and delivered it on step 1 with reward 200 and 100 raw bits; its two internal runs matched. No GitHub Actions result is recorded here.
 
 The event-timing fix was checked with the same interpreter. `pytest -q` reported `70 passed`. The new mission tests cover a shared-buoy collection after the other vehicle is already outside the envelope, sample instants at 10.2 s, 11.5 s, and 12.0 s, separate pilot sample and completion times, and rejection of a non-finite noise variance before the step commits.
+
+The shared-map commit was checked with Python 3.13.5. `pytest -q` reported `76 passed`. The belief tests compare one wind update, one buoy update, and one pilot update with the textbook formulas written in the test. `run_mission_check.py` still delivered 100 bits and reward 200, and its two runs matched.
 
 ## Covered motion behavior
 
@@ -55,4 +57,4 @@ The event-timing fix was checked with the same interpreter. `pytest -q` reported
 
 ## Later behavior
 
-Map aging, observation fusion, branch isolation, and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for a null research parameter in `configs/base.yaml`.
+Branch isolation inside search and survivor-conditional risk remain future tests. A test should fail until the behavior it names exists. It should not invent a numeric default for a null research parameter in `configs/base.yaml`.
