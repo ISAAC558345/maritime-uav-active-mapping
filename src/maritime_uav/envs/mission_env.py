@@ -61,6 +61,7 @@ from maritime_uav.core.types import (
     EnvironmentStep,
     FailureInfo,
     FailureKind,
+    GridCoord,
     JointAction,
     LinkEndpoint,
     MapLayerKind,
@@ -72,6 +73,8 @@ from maritime_uav.core.types import (
     SenseRequest,
     UAVAction,
     UAVMode,
+    UAVState,
+    VisitCount,
     format_buoy_subject,
     format_cell_subject,
     format_link_subject,
@@ -243,7 +246,7 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
             obs_radar=clone_generator(self._obs_radar),
             obs_pilot=clone_generator(self._obs_pilot),
         )
-        outcome = _execute(self, action, trial, step_index)
+        outcome = run_phased_transition(self, action, trial, step_index)
         updated = _add_energy(self._cumulative_energy, outcome.energy)
         _require_samples_finite("cumulative energy", updated)
         for label, pairs in (
@@ -349,28 +352,10 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
         failed_phase: dict[str, str],
         packets: tuple[DataPacket, ...],
     ) -> None:
-        moves = {item.uav_id: item.move for item in action.actions}
-        starts = {uav.uav_id: uav.cell for uav in self._uavs}
-        updated = []
-        for uav in self._uavs:
-            cache = _cache_ids(uav.uav_id, packets)
-            if uav.mode != UAVMode.ON_MISSION:
-                updated.append(replace(uav, cache=cache))
-                continue
-            phase = failed_phase.get(uav.uav_id)
-            if phase == "move":
-                cell = uav.cell
-                mode = UAVMode.FAILED
-            elif phase is not None:
-                cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
-                mode = UAVMode.FAILED
-            else:
-                cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
-                mode = UAVMode.ON_MISSION
-            if cell != uav.cell:
-                self._note_arrival(cell)
-            updated.append(replace(uav, cell=cell, cache=cache, mode=mode))
-        self._uavs = tuple(updated)
+        updated, arrived = next_vehicle_states(self._uavs, action, failed_phase, packets)
+        for cell in arrived:
+            self._note_arrival(cell)
+        self._uavs = updated
         self._step += 1
         self._trace = self._trace + (self._uavs,)
 
@@ -542,7 +527,18 @@ class _Outcome:
     buoy_tx_j: tuple[tuple[str, float], ...]
 
 
-def _execute(env: PhasedMissionEnv, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
+def run_phased_transition(host: object, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
+    """Run one mission transition on an independent trial.
+
+    ``host`` supplies the scenario, the vehicles, and the motion rules. The
+    live environment and a search branch both call this function. It mutates
+    only ``trial``.
+    """
+
+    return _execute(host, action, trial, step_index)
+
+
+def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
     motions = _active_motions(env, action)
     by_action = {item.uav_id: item for item in action.actions}
     buckets = {uav_id: [0.0, 0.0, 0.0] for uav_id in env._scenario.uav_ids}
@@ -1283,6 +1279,56 @@ def _event(uav_id: str, outcome: TransferOutcome) -> CommEvent:
         receiver_kind=outcome.receiver_kind,
         receiver_id=outcome.receiver_id,
     )
+
+
+def next_vehicle_states(
+    uavs: tuple[UAVState, ...],
+    action: JointAction,
+    failed_phase: dict[str, str],
+    packets: tuple[DataPacket, ...],
+) -> tuple[tuple[UAVState, ...], tuple[GridCoord, ...]]:
+    """Return the vehicles after one committed step and the cells they entered.
+
+    A failure during the move leaves the vehicle in its start cell. A later
+    failure keeps the destination. Only a cell that actually changed is an
+    arrival. The delivery reward is not involved.
+    """
+
+    moves = {item.uav_id: item.move for item in action.actions}
+    starts = {uav.uav_id: uav.cell for uav in uavs}
+    updated: list[UAVState] = []
+    arrived: list[GridCoord] = []
+    for uav in uavs:
+        cache = _cache_ids(uav.uav_id, packets)
+        if uav.mode != UAVMode.ON_MISSION:
+            updated.append(replace(uav, cache=cache))
+            continue
+        phase = failed_phase.get(uav.uav_id)
+        if phase == "move":
+            cell = uav.cell
+            mode = UAVMode.FAILED
+        else:
+            cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
+            mode = UAVMode.FAILED if phase is not None else UAVMode.ON_MISSION
+        if cell != uav.cell:
+            arrived.append(cell)
+        updated.append(replace(uav, cell=cell, cache=cache, mode=mode))
+    return tuple(updated), tuple(arrived)
+
+
+def apply_arrival_counts(
+    visits: tuple[VisitCount, ...] | None,
+    arrived: tuple[GridCoord, ...],
+) -> tuple[VisitCount, ...] | None:
+    """Add arrivals when the history is known. ``None`` stays unknown."""
+
+    if visits is None:
+        return None
+    counts = {item.cell: item.count for item in visits}
+    for cell in arrived:
+        counts[cell] = counts.get(cell, 0) + 1
+    ordered = sorted(counts.items(), key=lambda item: (item[0].row, item[0].col))
+    return tuple(VisitCount(cell, count) for cell, count in ordered)
 
 
 def _settle(

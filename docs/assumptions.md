@@ -84,6 +84,14 @@ Historical visit counts constrain the demand forecast. They are not rewards.
 
 An arrival is a committed move into a different cell. A stay, a rejected action, a physical trial that is not committed, and a mission failure that leaves the cell unchanged do not count. A mission failure after the vehicle has already reached the new cell does count. The grid, physical, and mission views publish that tally. An empty tally means the history is known and every count is zero.
 
+## Search branch
+
+`ExplicitGenerativeModel` replays the phased mission transition on a copy of the physical world. The live environment is not an argument, and a branch step does not draw on the live random generator. Both the live step and the branch call `run_phased_transition`. Reward remains the on-time shore delivery. Demand is not added.
+
+The public task state has no buoy radio ledger. A new branch therefore starts from the configured initial energy and labels that value `configured_initial`. After a step the branch keeps the balance it spent, labeled `branch_ledger`. That is a hypothesis. It is not copied from the live environment's private ledger, and a mid-episode search has no confirmed public source for the real remaining energy yet. `visit_counts is None` stays unknown even if a vehicle enters a cell. An empty tuple is a known history and does receive arrivals.
+
+`log_likelihood` scores the observation at `time_s`. `received_time_s` is the later pilot completion time and does not change the score. With zero noise, a value that matches the branch truth has log probability mass 0, and any other value is `-inf`. A saved snapshot is not moved when a later step builds a new branch state.
+
 ## Risk
 
 The mission-risk budget starts from the confirmed limit 0.01. How an action consumes that budget is not specified yet, so the guard does not invent a consumption table. The survivor-conditional threshold has no numeric value. Until it is set, that constraint is `not_configured` rather than silently disabled or replaced by the mission limit.
