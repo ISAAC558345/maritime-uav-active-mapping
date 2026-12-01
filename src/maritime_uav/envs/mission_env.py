@@ -38,7 +38,9 @@ reply or upload cut off by the breach. Energy for an operation that had not
 started is not drawn. The other vehicle finishes the same step. Numeric
 overflow and invalid geometry abort the trial and leave the committed state
 unchanged. The physical mode still rejects an envelope breach without
-committing.
+committing. A committed cell change records one arrival, including a vehicle
+that fails after the move has already reached the new cell. A failure that
+leaves the cell unchanged does not.
 """
 
 from __future__ import annotations
@@ -356,6 +358,8 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
             else:
                 cell = _destination(starts[uav.uav_id], moves[uav.uav_id])
                 mode = UAVMode.ON_MISSION
+            if cell != uav.cell:
+                self._note_arrival(cell)
             updated.append(replace(uav, cell=cell, cache=cache, mode=mode))
         self._uavs = tuple(updated)
         self._step += 1

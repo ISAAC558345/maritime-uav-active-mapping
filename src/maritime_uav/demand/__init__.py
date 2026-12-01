@@ -1,5 +1,5 @@
 """Information-demand forecasts."""
 
-from maritime_uav.demand.demand_predictor import RouteDemandPredictor
+from maritime_uav.demand.demand_predictor import DemandForecastError, RouteDemandPredictor
 
-__all__ = ["RouteDemandPredictor"]
+__all__ = ["DemandForecastError", "RouteDemandPredictor"]
