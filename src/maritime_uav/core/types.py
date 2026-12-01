@@ -547,6 +547,7 @@ class SimulatedState:
     comm_j: tuple[tuple[str, float], ...] = ()
     rf_j: tuple[tuple[str, float], ...] = ()
     continuation: object | None = None
+    truncated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

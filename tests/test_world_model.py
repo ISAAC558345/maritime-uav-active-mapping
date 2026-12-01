@@ -17,7 +17,10 @@ import pytest
 
 from maritime_uav.core.types import GridCoord, MapLayerKind, Move, PacketLocation, SenseRequest, VisitCount
 from maritime_uav.envs import PhasedMissionEnv, load_mission_scenario
-from maritime_uav.envs.errors import IllegalActionError
+from maritime_uav.envs.errors import EpisodeClosedError, IllegalActionError, PhysicalStateError
+from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap
+from maritime_uav.mapping.prior import MapPrior
+from maritime_uav.runners import assimilate_step
 from maritime_uav.world_models.generative_model import BranchContinuation, ExplicitGenerativeModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,3 +170,193 @@ def test_branch_failure_matches_the_live_flight_failure() -> None:
     assert located == live_located
     assert located["left"] is PacketLocation.AT_BUOY
     assert located["right"] is PacketLocation.IN_UAV_CACHE
+
+
+def _wind_value(sample):
+    return next(
+        item
+        for item in sample.observations.observations
+        if item.layer is MapLayerKind.WIND
+    )
+
+
+def _latent(state) -> tuple[float, ...]:
+    continuation = state.continuation
+    assert isinstance(continuation, BranchContinuation)
+    return tuple(float(item) for item in continuation.world.wind.latent_east)
+
+
+def test_posterior_branch_rolls_two_steps_and_spends_only_its_hypothesis() -> None:
+    scenario = _debug()
+    live = PhasedMissionEnv(scenario)
+    view = live.reset(seed=0)
+    collected = live.step(_collect())
+    mapper = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario))
+    posterior = assimilate_step(
+        mapper,
+        mapper.initial_belief(),
+        collected.observations,
+        next_step=1,
+        next_time_s=16.0,
+    )
+    assert posterior.time_s == pytest.approx(16.0)
+    assert collected.view.resources.step == 1
+    model = ExplicitGenerativeModel(scenario)
+    branch = model.branch_from_belief(
+        posterior,
+        collected.view.resources,
+        rng=random.Random(0),
+        buoy_energy_j={"buoy_a": 5000.0, "buoy_b": 10000.0},
+        hypothesis="explicit_after_collect",
+        branch_id="from-posterior",
+    )
+    assert isinstance(branch.continuation, BranchContinuation)
+    assert branch.step == 1
+    assert branch.time_s == pytest.approx(16.0)
+    assert branch.buoy_energy_hypothesis == "explicit_after_collect"
+    assert branch.buoy_energy_j == (("buoy_a", 5000.0), ("buoy_b", 10000.0))
+    cached = next(item for item in branch.packets if item.packet_id == "pkt_a")
+    assert cached.location is PacketLocation.IN_UAV_CACHE
+    assert cached.holder_id == "uav_0"
+    # 100 bit / 100 bit/s at 1 W is 1 J, so a live collect leaves 9999 J.
+    # The branch hypothesis is 5000 J and is not that private balance.
+    assert live.mission_costs().buoy_remaining_j == (("buoy_a", 9999.0), ("buoy_b", 10000.0))
+    clock = live.mission_snapshot()
+    uploaded = model.step(branch, _upload(), rng=random.Random(1))
+    stayed = model.step(
+        uploaded.next_state,
+        mission.actions(mission.stay("uav_0"), mission.stay("uav_1")),
+        rng=random.Random(2),
+    )
+    assert uploaded.reward == 200.0
+    assert uploaded.delivered_bits == 100
+    assert stayed.next_state.step == 3
+    assert stayed.next_state.time_s == pytest.approx(48.0)
+    assert stayed.next_state.buoy_energy_j == (("buoy_a", 5000.0), ("buoy_b", 10000.0))
+    assert branch.time_s == pytest.approx(16.0)
+    assert live.mission_snapshot() == clock
+
+    fresh = PhasedMissionEnv(scenario)
+    opening = fresh.reset(seed=0)
+    named = model.branch_from_belief(
+        mapper.initial_belief(),
+        opening.resources,
+        rng=random.Random(3),
+        buoy_energy_j={"buoy_b": 10000.0, "buoy_a": 10000.0},
+        hypothesis="named_initial",
+        branch_id="spend",
+    )
+    spent = model.step(named, _collect(), rng=random.Random(4))
+    assert spent.reward == 0.0
+    assert spent.next_state.buoy_energy_hypothesis == "branch_ledger"
+    assert spent.next_state.buoy_energy_j == (("buoy_a", 9999.0), ("buoy_b", 10000.0))
+    assert fresh.mission_snapshot().time_s == pytest.approx(0.0)
+
+
+def test_dynamic_observation_keeps_its_sample_score_after_the_world_moves() -> None:
+    physical = mission.calm(wind_sigma_mps=1.0, wind_tau_s=0.05, max_airspeed_mps=1.0e6)
+    scenario = mission.mission_of(
+        physical,
+        (mission.packet("pkt_a", deadline_step=4),),
+    )
+    action = mission.actions(
+        mission.stay("uav_0", sense=SenseRequest.WIND),
+        mission.stay("uav_1"),
+    )
+    live = PhasedMissionEnv(scenario)
+    live.reset(seed=0)
+    before = live.mission_snapshot()
+    model = ExplicitGenerativeModel(scenario)
+    parent = model.initial_state(seed=0, branch_id="dynamic")
+    parent_latent = _latent(parent)
+    parent_time = parent.time_s
+    first_rng = random.Random(1)
+    before_rng = first_rng.getstate()
+    first = model.step(parent, action, rng=first_rng)
+    assert first_rng.getstate() != before_rng
+    wind = _wind_value(first)
+    continuation = first.next_state.continuation
+    assert isinstance(continuation, BranchContinuation)
+    end = continuation.world.wind.vector(continuation.world.cell_index(wind.observer_cell))
+    assert abs(wind.value[0] - end[0]) > 1e-3 or abs(wind.value[1] - end[1]) > 1e-3
+    assert wind.time_s == pytest.approx(10.0)
+    assert first.next_state.time_s == pytest.approx(16.0)
+    assert model.log_likelihood(first.next_state, wind) == 0.0
+    rejected = replace(wind, value=(wind.value[0] + 1.0, wind.value[1]))
+    assert model.log_likelihood(first.next_state, rejected) == -math.inf
+    second = model.step(first.next_state, action, rng=random.Random(2))
+    assert model.log_likelihood(second.next_state, wind) == 0.0
+    assert model.log_likelihood(first.next_state, wind) == 0.0
+    assert _latent(parent) == parent_latent
+    assert parent.time_s == parent_time
+    assert live.mission_snapshot() == before
+
+    same = model.step(parent, action, rng=random.Random(1))
+    other = model.step(parent, action, rng=random.Random(2))
+    swapped_other = model.step(parent, action, rng=random.Random(2))
+    swapped_same = model.step(parent, action, rng=random.Random(1))
+    assert _latent(same.next_state) == _latent(first.next_state) == _latent(swapped_same.next_state)
+    assert _wind_value(same).value == wind.value == _wind_value(swapped_same).value
+    assert _latent(other.next_state) == _latent(swapped_other.next_state)
+    assert _latent(other.next_state) != _latent(same.next_state)
+    assert _latent(parent) == parent_latent
+
+
+def test_closed_and_nonfinite_branches_do_not_commit() -> None:
+    short = _debug()
+    short = replace(
+        short,
+        physical=replace(
+            short.physical,
+            motion=replace(short.physical.motion, max_motion_steps=1),
+        ),
+    )
+    live = PhasedMissionEnv(short)
+    live.reset(seed=0)
+    live_first = live.step(_collect())
+    assert live_first.truncated is True
+    assert live_first.reward == 0.0
+    frozen = live.mission_snapshot()
+    with pytest.raises(EpisodeClosedError):
+        live.step(_upload())
+    assert live.mission_snapshot() == frozen
+    model = ExplicitGenerativeModel(short)
+    parent = model.initial_state(seed=0, branch_id="short")
+    first = model.step(parent, _collect(), rng=random.Random(0))
+    assert first.truncated is True
+    assert first.reward == 0.0
+    assert first.next_state.truncated is True
+    held = first.next_state.time_s
+    with pytest.raises(EpisodeClosedError, match="branch is closed"):
+        model.step(first.next_state, _upload(), rng=random.Random(0))
+    assert first.next_state.time_s == held
+
+    physical = mission.calm()
+    scenario = mission.mission_of(
+        physical,
+        (
+            mission.packet(
+                "pkt_a",
+                importance=1.0e308,
+                deadline_step=0,
+                location=PacketLocation.IN_UAV_CACHE,
+            ),
+        ),
+    )
+    action = mission.actions(
+        mission.stay("uav_0", uploads=("pkt_a",)),
+        mission.stay("uav_1"),
+    )
+    finite = PhasedMissionEnv(scenario)
+    finite.reset(seed=0)
+    before = finite.mission_snapshot()
+    with pytest.raises(PhysicalStateError, match="delivery reward is not finite"):
+        finite.step(action)
+    assert finite.mission_snapshot() == before
+    huge = ExplicitGenerativeModel(scenario)
+    origin = huge.initial_state(seed=0, branch_id="infinite")
+    with pytest.raises(PhysicalStateError, match="delivery reward is not finite"):
+        huge.step(origin, action, rng=random.Random(0))
+    assert origin.time_s == pytest.approx(0.0)
+    assert origin.continuation is not None
+    assert origin.continuation.world.time_s == pytest.approx(0.0)

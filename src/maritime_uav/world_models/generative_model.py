@@ -5,19 +5,30 @@ A branch carries its own world, observation streams, and buoy ledger. It does
 not receive the live environment, and stepping it does not draw on the live
 random generator. Delivery reward is on-time shore bits only.
 
-The public task state does not include the buoy radio ledger. A branch
-therefore starts from the configured initial energy and then keeps its own
-running balance. That balance is marked as a branch hypothesis. It is not
-read from the live environment's private ledger.
+The public task state does not include the buoy radio ledger. A branch opened
+at the scenario start uses the configured initial energy. A branch opened from
+a later posterior uses the caller's named energy hypothesis. Either balance
+then stays on that branch. It is not read from the live private ledger.
+
+When the scenario has process noise or observation noise, the ``rng`` passed
+to ``step`` reseeds that step's hidden streams and observation streams. A
+deterministic scenario does not draw, so that ``rng`` stays where the caller
+left it and a same-seed branch still matches a live reset. Observations keep
+the ideal value from the sample instant. Later steps copy that record, so the
+score does not follow the world after it has moved on.
 """
 
 from __future__ import annotations
 
 import math
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+import numpy as np
+
 from maritime_uav.core.types import (
+    BeliefState,
     BuoyState,
     GridCoord,
     JointAction,
@@ -26,26 +37,30 @@ from maritime_uav.core.types import (
     MapLayerKind,
     Observation,
     ObservationBatch,
-    ObservationSource,
     SimulatedState,
+    TaskResourceState,
     TransitionSample,
     UAVMode,
     UAVState,
     VisitCount,
     WindCellTruth,
 )
-from maritime_uav.envs.errors import IllegalActionError
+from maritime_uav.envs.errors import EpisodeClosedError, IllegalActionError
 from maritime_uav.envs.mission_env import (
     PhasedMissionEnv,
+    SampleContext,
     _Trial,
     _cache_ids,
     _initial_packets,
     apply_arrival_counts,
     next_vehicle_states,
+    require_finite_outcome,
     run_phased_transition,
 )
 from maritime_uav.envs.mission_scenario import MissionScenario
 from maritime_uav.envs.physical_env import PropulsionSample, _add_energy
+from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap
+from maritime_uav.mapping.prior import MapPrior
 from maritime_uav.physics.buoys import compress_offset
 from maritime_uav.physics.coordinates import cell_of_xy
 from maritime_uav.physics.random import clone_generator, named_generator
@@ -68,6 +83,7 @@ class BranchContinuation:
     obs_radar: object
     obs_pilot: object
     cumulative: tuple[PropulsionSample, ...]
+    samples: tuple[SampleContext, ...] = ()
 
 
 class _BranchHost:
@@ -160,6 +176,86 @@ class ExplicitGenerativeModel:
             failure=None,
         )
 
+    def branch_from_belief(
+        self,
+        belief: BeliefState,
+        resources: TaskResourceState,
+        *,
+        rng: random.Random,
+        buoy_energy_j: Mapping[str, float],
+        hypothesis: str,
+        branch_id: str,
+    ) -> SimulatedState:
+        """Open one rollable branch from an aligned posterior and public resources.
+
+        The draw uses ``rng``. Buoy energy is the caller's hypothesis: every
+        scenario buoy must be named, and the live ledger is not consulted.
+        Physical time, wind, buoy latents, link residuals, vehicles, cache, and
+        packets come from that posterior and the public resource record.
+        """
+
+        if not isinstance(belief, BeliefState):
+            raise TypeError("belief must be a BeliefState")
+        if not isinstance(resources, TaskResourceState):
+            raise TypeError("resources must be a TaskResourceState")
+        if not isinstance(rng, random.Random):
+            raise TypeError("rng must be random.Random")
+        if type(branch_id) is not str or not branch_id:
+            raise ValueError("branch_id must be a non-empty string")
+        if type(hypothesis) is not str or not hypothesis:
+            raise ValueError("buoy energy hypothesis must be named")
+        prior = MapPrior.from_mission(self.scenario)
+        if belief.time_s is None or not math.isfinite(belief.time_s):
+            raise ValueError("belief time must match the decision clock")
+        if abs(float(belief.time_s) - belief.step * prior.decision_period_s) > 1e-9:
+            raise ValueError("belief time must match the decision clock")
+        expected = tuple(spec.buoy_id for spec in self.scenario.physical.buoys)
+        if set(buoy_energy_j) != set(expected):
+            raise ValueError("buoy energy hypothesis must name every buoy")
+        energy: dict[str, float] = {}
+        for buoy_id in expected:
+            value = buoy_energy_j[buoy_id]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"buoy energy must be a float:{buoy_id}")
+            joule = float(value)
+            if not math.isfinite(joule) or joule < 0.0:
+                raise ValueError(f"buoy energy must be finite and non-negative:{buoy_id}")
+            energy[buoy_id] = joule
+        drawn = SpatiotemporalBeliefMap(prior).sample(
+            belief, resources, branch_id=branch_id, rng=rng
+        )
+        world = build_world(self.scenario.physical, seed=0)
+        _install_draw(world, drawn)
+        world.time_s = float(belief.time_s)
+        limit = self.scenario.physical.motion.max_motion_steps
+        continuation = BranchContinuation(
+            world=world,
+            obs_wind=named_generator(0, "mission.observation.wind"),
+            obs_radar=named_generator(0, "mission.observation.radar"),
+            obs_pilot=named_generator(0, "mission.observation.pilot"),
+            cumulative=tuple(
+                PropulsionSample(uav_id, 0.0, 0.0, 0.0)
+                for uav_id in self.scenario.physical.motion.uav_ids
+            ),
+        )
+        return _state_from_trial(
+            branch_id=branch_id,
+            step=belief.step,
+            uavs=resources.uavs,
+            packets=resources.packets,
+            routes=resources.routes,
+            visit_counts=resources.visit_counts,
+            continuation=continuation,
+            buoy_energy=energy,
+            hypothesis=hypothesis,
+            sensor_j=(),
+            comm_j=(),
+            rf_j=(),
+            terminated=False,
+            failure=None,
+            truncated=belief.step >= limit,
+        )
+
     def step(
         self,
         state: SimulatedState,
@@ -173,6 +269,8 @@ class ExplicitGenerativeModel:
             raise TypeError("action must be a JointAction")
         if not isinstance(rng, random.Random):
             raise TypeError("rng must be random.Random")
+        if state.terminated or state.truncated:
+            raise EpisodeClosedError("branch is closed")
         continuation = state.continuation
         if not isinstance(continuation, BranchContinuation):
             raise ValueError("branch has no independent physical continuation")
@@ -188,20 +286,27 @@ class ExplicitGenerativeModel:
             obs_radar=clone_generator(continuation.obs_radar),
             obs_pilot=clone_generator(continuation.obs_pilot),
         )
+        if _stochastic(self.scenario):
+            _reseed_trial(trial, rng)
         outcome = run_phased_transition(host, action, trial, state.step)
         vehicles, arrived = next_vehicle_states(
             state.uavs, action, outcome.failed_phase, outcome.packets
         )
         visits = apply_arrival_counts(state.visit_counts, arrived)
         cumulative = _add_energy(continuation.cumulative, outcome.energy)
+        require_finite_outcome(outcome, cumulative)
         updated = BranchContinuation(
             world=trial.world,
             obs_wind=trial.obs_wind,
             obs_radar=trial.obs_radar,
             obs_pilot=trial.obs_pilot,
             cumulative=cumulative,
+            samples=continuation.samples + outcome.sample_contexts,
         )
         failure = outcome.failures[0] if outcome.failures else None
+        limit = self.scenario.physical.motion.max_motion_steps
+        terminated = not any(uav.mode is UAVMode.ON_MISSION for uav in vehicles)
+        truncated = state.step + 1 >= limit
         successor = _state_from_trial(
             branch_id=state.branch_id,
             step=state.step + 1,
@@ -215,10 +320,10 @@ class ExplicitGenerativeModel:
             sensor_j=outcome.sensor_j,
             comm_j=outcome.comm_j,
             rf_j=outcome.rf_j,
-            terminated=not any(uav.mode is UAVMode.ON_MISSION for uav in vehicles),
+            terminated=terminated,
             failure=failure,
+            truncated=truncated,
         )
-        limit = self.scenario.physical.motion.max_motion_steps
         return TransitionSample(
             next_state=successor,
             observations=ObservationBatch(outcome.observations),
@@ -226,18 +331,18 @@ class ExplicitGenerativeModel:
             terminated=successor.terminated,
             failure=failure,
             failures=outcome.failures,
-            truncated=successor.step >= limit,
+            truncated=truncated,
             delivered_bits=outcome.delivered_bits,
         )
 
     def log_likelihood(self, state: SimulatedState, observation: Observation) -> float:
-        """Score ``observation`` at its sample time against this snapshot.
+        """Score ``observation`` with the ideal saved at its sample instant.
 
-        ``received_time_s`` is not the sample time and does not change the
-        score. The snapshot is the branch truth at ``state.time_s``. Stepping
-        another copy does not move this snapshot, so a saved score stays put.
-        Zero noise gives probability mass 1, hence log mass 0, when the value
-        matches, and ``-inf`` when it does not.
+        A measurement this branch generated keeps that ideal. Later steps copy
+        the record, so advancing the world does not change the score.
+        ``received_time_s`` is not the sample time. An observation this branch
+        did not generate is scored against the snapshot at ``state.time_s``.
+        Zero noise gives log mass 0 on a match and ``-inf`` otherwise.
         """
 
         if not isinstance(state, SimulatedState) or not isinstance(observation, Observation):
@@ -247,7 +352,20 @@ class ExplicitGenerativeModel:
             raise ValueError("branch has no independent physical continuation")
         if observation.time_s is None or not math.isfinite(observation.time_s):
             return -math.inf
-        ideal = _ideal(self.scenario, continuation.world, observation)
+        stored = next(
+            (
+                item
+                for item in continuation.samples
+                if item.observation_id == observation.observation_id
+            ),
+            None,
+        )
+        if stored is not None:
+            if not stored.observable:
+                return -math.inf
+            ideal: tuple[float, ...] | None = stored.ideal
+        else:
+            ideal = _ideal(self.scenario, continuation.world, observation)
         if ideal is None:
             return -math.inf
         if observation.layer is MapLayerKind.WIND:
@@ -270,6 +388,70 @@ class ExplicitGenerativeModel:
         return -math.inf
 
 
+def _stochastic(scenario: MissionScenario) -> bool:
+    physical = scenario.physical
+    if physical.wind_sigma_mps > 0.0:
+        return True
+    if any(spec.sigma_m > 0.0 for spec in physical.buoys):
+        return True
+    if physical.buoy_to_uav.residual_sigma_db > 0.0 or physical.uav_to_shore.residual_sigma_db > 0.0:
+        return True
+    return any(
+        value > 0.0
+        for value in (
+            scenario.wind_noise_mps,
+            scenario.radar_range_noise_m,
+            scenario.radar_azimuth_noise_rad,
+            scenario.pilot_noise_db,
+        )
+    )
+
+
+def _caller_generator(rng: random.Random) -> np.random.Generator:
+    return np.random.default_rng(rng.randrange(2**32))
+
+
+def _reseed_trial(trial: _Trial, rng: random.Random) -> None:
+    """Point this trial's future draws at ``rng``. The parent clone is untouched."""
+
+    world = trial.world
+    world.wind.east_generator = _caller_generator(rng)
+    world.wind.north_generator = _caller_generator(rng)
+    for buoy in world.buoys:
+        buoy.generator = _caller_generator(rng)
+    for field in world.residuals:
+        field.generator = _caller_generator(rng)
+    trial.obs_wind = _caller_generator(rng)
+    trial.obs_radar = _caller_generator(rng)
+    trial.obs_pilot = _caller_generator(rng)
+
+
+def _install_draw(world: PhysicalWorld, drawn: SimulatedState) -> None:
+    if len(drawn.wind) != len(world.cells) or any(
+        item.cell != cell for item, cell in zip(drawn.wind, world.cells, strict=True)
+    ):
+        raise ValueError("wind sample does not cover the branch grid")
+    world.wind.latent_east = np.array(
+        [item.east_m_per_s - world.wind.mean_east_mps for item in drawn.wind],
+        dtype=float,
+    )
+    world.wind.latent_north = np.array(
+        [item.north_m_per_s - world.wind.mean_north_mps for item in drawn.wind],
+        dtype=float,
+    )
+    latents = {buoy_id: (east, north) for buoy_id, east, north in drawn.buoy_latents}
+    for buoy in world.buoys:
+        if buoy.buoy_id not in latents:
+            raise ValueError(f"missing buoy latent:{buoy.buoy_id}")
+        buoy.latent_m = np.array(latents[buoy.buoy_id], dtype=float)
+    fields = {(direction, remote): values for direction, remote, values in drawn.residual_fields}
+    for field in world.residuals:
+        values = fields.get(field.key)
+        if values is None or len(values) != len(field.values_db):
+            raise ValueError(f"missing residual:{field.key[0]}:{field.key[1]}")
+        field.values_db = np.array(values, dtype=float)
+
+
 def _state_from_trial(
     *,
     branch_id: str,
@@ -286,6 +468,7 @@ def _state_from_trial(
     rf_j: tuple[tuple[str, float], ...],
     terminated: bool,
     failure: object,
+    truncated: bool = False,
 ) -> SimulatedState:
     world = continuation.world
     physical = world
@@ -323,6 +506,7 @@ def _state_from_trial(
         comm_j=comm_j,
         rf_j=rf_j,
         continuation=continuation,
+        truncated=truncated,
     )
 
 
