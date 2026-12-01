@@ -64,18 +64,31 @@ def reported_buoy_xy(
     return (anchor_x_m + offset[0], anchor_y_m + offset[1])
 
 
+def _exact_float(value: float | None) -> str:
+    """Round-trip text for one float. ``None`` stays distinct from ``0``."""
+
+    if value is None:
+        return "none"
+    return repr(float(value))
+
+
 def observation_fingerprint(observation: Observation) -> str:
-    """Stable identity of one event's contents, separate from its id."""
+    """Lossless identity of one event's contents, separate from its id.
+
+    Floats use ``repr`` so two values that a short format would collapse stay
+    different. ``received_time_s`` is part of the identity even though fusion
+    still uses ``time_s``.
+    """
 
     cell = observation.observer_cell
     cell_text = "" if cell is None else f"{cell.row}:{cell.col}"
-    time_text = "none" if observation.time_s is None else f"{observation.time_s:.12g}"
-    value_text = ",".join(f"{item:.12g}" for item in observation.value)
+    value_text = ",".join(_exact_float(item) for item in observation.value)
     return "|".join(
         (
             observation.observation_id,
             str(observation.step),
-            time_text,
+            _exact_float(observation.time_s),
+            _exact_float(observation.received_time_s),
             observation.source.value,
             observation.observer_id,
             observation.subject_id,
@@ -83,7 +96,9 @@ def observation_fingerprint(observation: Observation) -> str:
             value_text,
             cell_text,
             observation.link_direction or "",
+            observation.transmitter_kind or "",
             observation.transmitter_id or "",
+            observation.receiver_kind or "",
             observation.receiver_id or "",
         )
     )
@@ -278,6 +293,16 @@ class SpatiotemporalBeliefMap:
 
         if type(next_step) is not int:
             raise MapUpdateError("next_step must be an int")
+        if next_step < 0:
+            raise MapUpdateError("next_step must be non-negative")
+        if isinstance(next_time_s, bool) or not isinstance(next_time_s, (int, float)):
+            raise MapUpdateError("next_time_s must be finite")
+        target = float(next_time_s)
+        if not math.isfinite(target):
+            raise MapUpdateError("next_time_s must be finite")
+        expected = next_step * self.prior.decision_period_s
+        if abs(target - expected) > 1e-9:
+            raise MapUpdateError("next_time_s must match the decision clock")
         return self._consume(
             belief, observations, next_step=next_step, next_time_s=next_time_s
         )
@@ -294,6 +319,10 @@ class SpatiotemporalBeliefMap:
 
         if not isinstance(rng, random.Random):
             raise MapUpdateError("sample requires random.Random")
+        if not isinstance(resources, TaskResourceState):
+            raise TypeError("resources must be a TaskResourceState")
+        if resources.step != belief.step:
+            raise MapUpdateError("resources step does not match the belief")
         east_mean, north_mean, east_covariance, north_covariance, _steps, _times, _sources = (
             self._wind_arrays(belief)
         )
