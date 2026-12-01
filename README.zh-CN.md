@@ -26,7 +26,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `123 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `126 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
 
 ## 运动规则
 

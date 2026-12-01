@@ -84,6 +84,7 @@ class BranchContinuation:
     obs_pilot: object
     cumulative: tuple[PropulsionSample, ...]
     samples: tuple[SampleContext, ...] = ()
+    latest: tuple[SampleContext, ...] = ()
 
 
 class _BranchHost:
@@ -302,10 +303,12 @@ class ExplicitGenerativeModel:
             obs_pilot=trial.obs_pilot,
             cumulative=cumulative,
             samples=continuation.samples + outcome.sample_contexts,
+            latest=outcome.sample_contexts,
         )
         failure = outcome.failures[0] if outcome.failures else None
         limit = self.scenario.physical.motion.max_motion_steps
-        terminated = not any(uav.mode is UAVMode.ON_MISSION for uav in vehicles)
+        failed_all = bool(vehicles) and all(uav.mode is UAVMode.FAILED for uav in vehicles)
+        terminated = failed_all or not any(uav.mode is UAVMode.ON_MISSION for uav in vehicles)
         truncated = state.step + 1 >= limit
         successor = _state_from_trial(
             branch_id=state.branch_id,
@@ -388,6 +391,126 @@ class ExplicitGenerativeModel:
                 observation.value[0], ideal[0], self.scenario.pilot_noise_db, angle=False
             )
         return -math.inf
+
+    def log_likelihood_batch(
+        self,
+        state: SimulatedState,
+        observations: tuple[Observation, ...],
+    ) -> float:
+        """Score one transition's observation batch under ``state``.
+
+        The comparison uses only the transition that produced ``state``.
+        Received events must match in layer, subject, source, observer, and
+        sample time. A particle that emitted a pilot does not explain an
+        empty batch, and a particle that missed or lost that pilot does not
+        explain a successful one. Continuous values are scored only after
+        that pattern matches.
+        """
+
+        if not isinstance(state, SimulatedState):
+            raise TypeError("likelihood needs a SimulatedState")
+        if not isinstance(observations, tuple) or any(
+            not isinstance(item, Observation) for item in observations
+        ):
+            raise TypeError("batch likelihood needs a tuple of observations")
+        continuation = state.continuation
+        if not isinstance(continuation, BranchContinuation):
+            raise ValueError("branch has no independent physical continuation")
+        received = tuple(item for item in continuation.latest if item.mode == "received")
+        if not _same_emission(received, observations):
+            return -math.inf
+        total = 0.0
+        for observation in observations:
+            total += self.log_likelihood(state, observation)
+            if total == -math.inf or not math.isfinite(total):
+                return -math.inf
+        return total
+
+
+def public_transition_key(state: SimulatedState) -> tuple[object, ...]:
+    """Discrete branch identity of the transition that produced ``state``.
+
+    Packet location and holder, vehicle cell, cache, and mode, and the
+    termination flags are included. The emission pattern records received,
+    missing, and failure events without their continuous values.
+    """
+
+    if not isinstance(state, SimulatedState):
+        raise TypeError("public key needs a SimulatedState")
+    continuation = state.continuation
+    latest = continuation.latest if isinstance(continuation, BranchContinuation) else ()
+    emissions = tuple(
+        sorted(
+            (
+                item.mode,
+                item.layer,
+                item.subject_id,
+                item.source,
+                item.observer_id,
+                _rounded_time(item.time_s),
+            )
+            for item in latest
+        )
+    )
+    packets = tuple(
+        sorted(
+            (item.packet_id, item.location.value, item.holder_id)
+            for item in state.packets
+        )
+    )
+    vehicles = tuple(
+        (item.uav_id, item.cell.row, item.cell.col, item.cache, item.mode.value)
+        for item in state.uavs
+    )
+    return (packets, vehicles, state.terminated, state.truncated, emissions)
+
+
+def all_vehicles_failed(state: SimulatedState) -> bool:
+    """Return whether every vehicle in ``state`` has failed."""
+
+    if not isinstance(state, SimulatedState):
+        raise TypeError("failure check needs a SimulatedState")
+    return bool(state.uavs) and all(item.mode is UAVMode.FAILED for item in state.uavs)
+
+
+def _same_emission(
+    received: tuple[SampleContext, ...],
+    observations: tuple[Observation, ...],
+) -> bool:
+    return _emission_keys(received) == tuple(sorted(_observation_key(item) for item in observations))
+
+
+def _emission_keys(received: tuple[SampleContext, ...]) -> tuple[tuple[object, ...], ...]:
+    return tuple(
+        sorted(
+            (
+                item.layer,
+                item.subject_id,
+                item.source,
+                item.observer_id,
+                _rounded_time(item.time_s),
+            )
+            for item in received
+        )
+    )
+
+
+def _observation_key(observation: Observation) -> tuple[object, ...]:
+    return (
+        observation.layer.value,
+        observation.subject_id,
+        observation.source.value,
+        observation.observer_id,
+        _rounded_time(observation.time_s),
+    )
+
+
+def _rounded_time(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if not math.isfinite(value):
+        return None
+    return round(float(value), 9)
 
 
 def _stochastic(scenario: MissionScenario) -> bool:
