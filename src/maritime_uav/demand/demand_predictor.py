@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 
+from dataclasses import replace
+
 from maritime_uav.core.types import (
     SHORE_BASE_ID,
     BeliefState,
@@ -22,9 +24,11 @@ from maritime_uav.core.types import (
     RegionDemand,
     TaskResourceState,
     TaskRoute,
+    UAVMode,
     VisitCount,
     format_buoy_subject,
     format_cell_subject,
+    is_legal_route,
 )
 
 _TERMINAL = frozenset(
@@ -49,13 +53,19 @@ class RouteDemandPredictor:
     """Forecast cell demand from explicit routes and optional arrival counts.
 
     Identical copies of one ``route_id`` are one route. Conflicting copies
-    are rejected. Routes that name a packet are dropped when that packet is
-    missing, already at the shore, expired, or lost, or when the route's last
-    cell is after ``deadline_step``. A last cell on the deadline remains.
-    The surviving routes of one task then share weight ``1/n``.
+    are rejected. A route must be four-connected. When a grid is supplied,
+    it must also stay inside that grid and off blocked cells. Service events
+    use route indices, so a repeated cell can collect and upload at different
+    steps. A new collection is uploaded at least one step later. The deadline
+    is the upload step, and a step equal to the deadline remains valid.
 
-    Wind is recorded on every route cell. The first collect cell also records
-    that buoy's position and the buoy-to-UAV link. The first upload cell
+    Events before ``resources.step`` are not emitted. A packet still at its
+    buoy needs a future collection by an active UAV. A cached packet stays
+    with its holder and is not collected again. The surviving routes of one
+    task then share weight ``1/n``.
+
+    Wind is recorded on every remaining route cell. The collection index also
+    records that buoy's position and the buoy-to-UAV link. The upload index
     records the UAV-to-shore link. ``route_demand`` sums those weights.
     ``history_demand`` is the raw arrival count when ``visit_counts`` was
     supplied, including an empty tuple. ``None`` leaves the history term out
@@ -63,9 +73,18 @@ class RouteDemandPredictor:
     layer.
     """
 
-    def __init__(self, *, route_weight: float = 1.0, history_weight: float = 1.0) -> None:
+    def __init__(
+        self,
+        *,
+        route_weight: float = 1.0,
+        history_weight: float = 1.0,
+        grid_rows: int | None = None,
+        grid_cols: int | None = None,
+        blocked_cells: tuple[GridCoord, ...] = (),
+    ) -> None:
         self.route_weight = _nonnegative("route_weight", route_weight)
         self.history_weight = _nonnegative("history_weight", history_weight)
+        self._grid = _grid(grid_rows, grid_cols, blocked_cells)
 
     def predict(
         self,
@@ -77,9 +96,15 @@ class RouteDemandPredictor:
         if not isinstance(resources, TaskResourceState):
             raise TypeError("resources must be a TaskResourceState")
         del belief
-        routes = _unique_routes(resources.routes)
+        if type(resources.step) is not int or resources.step < 0:
+            raise DemandForecastError("resources step must be a non-negative int")
+        routes = _unique_routes(resources.routes, self._grid)
         packets = {item.packet_id: item for item in resources.packets}
-        active = [route for route in routes if _route_is_active(route, packets)]
+        active = [
+            prepared
+            for route in routes
+            if (prepared := _prepare(route, resources, packets)) is not None
+        ]
         counts = _arrival_counts(resources.visit_counts)
         return _forecast(active, counts, self.route_weight, self.history_weight)
 
@@ -93,7 +118,31 @@ def _nonnegative(name: str, value: object) -> float:
     return number
 
 
-def _unique_routes(routes: tuple[TaskRoute, ...]) -> tuple[TaskRoute, ...]:
+def _grid(
+    rows: int | None,
+    cols: int | None,
+    blocked: tuple[GridCoord, ...],
+) -> tuple[int, int, frozenset[GridCoord]] | None:
+    if rows is None and cols is None and not blocked:
+        return None
+    if type(rows) is not int or type(cols) is not int or rows <= 0 or cols <= 0:
+        raise DemandForecastError("grid_rows and grid_cols must be positive integers")
+    if not isinstance(blocked, tuple):
+        raise TypeError("blocked_cells must be a tuple")
+    cells: set[GridCoord] = set()
+    for cell in blocked:
+        if not isinstance(cell, GridCoord):
+            raise TypeError("blocked cell must be a GridCoord")
+        if not (0 <= cell.row < rows and 0 <= cell.col < cols):
+            raise DemandForecastError(f"blocked_cell_outside:{cell.row},{cell.col}")
+        cells.add(cell)
+    return (rows, cols, frozenset(cells))
+
+
+def _unique_routes(
+    routes: tuple[TaskRoute, ...],
+    grid: tuple[int, int, frozenset[GridCoord]] | None,
+) -> tuple[TaskRoute, ...]:
     if not isinstance(routes, tuple):
         raise TypeError("routes must be a tuple")
     seen: dict[str, TaskRoute] = {}
@@ -101,17 +150,20 @@ def _unique_routes(routes: tuple[TaskRoute, ...]) -> tuple[TaskRoute, ...]:
     for route in routes:
         if not isinstance(route, TaskRoute):
             raise TypeError("route must be a TaskRoute")
-        _require_route(route)
-        previous = seen.get(route.route_id)
+        normalized = _normalize(route, grid)
+        previous = seen.get(normalized.route_id)
         if previous is None:
-            seen[route.route_id] = route
-            ordered.append(route)
-        elif previous != route:
-            raise DemandForecastError(f"route_conflict:{route.route_id}")
+            seen[normalized.route_id] = normalized
+            ordered.append(normalized)
+        elif previous != normalized:
+            raise DemandForecastError(f"route_conflict:{normalized.route_id}")
     return tuple(ordered)
 
 
-def _require_route(route: TaskRoute) -> None:
+def _normalize(
+    route: TaskRoute,
+    grid: tuple[int, int, frozenset[GridCoord]] | None,
+) -> TaskRoute:
     if type(route.route_id) is not str or not route.route_id:
         raise DemandForecastError("route_id must be a non-empty string")
     if type(route.start_step) is not int or route.start_step < 0:
@@ -123,37 +175,148 @@ def _require_route(route: TaskRoute) -> None:
     for cell in route.cells:
         if not isinstance(cell, GridCoord):
             raise TypeError(f"route {route.route_id} cell must be a GridCoord")
-    _require_marker(route, "collect_cell", route.collect_cell)
-    _require_marker(route, "upload_cell", route.upload_cell)
+    if not is_legal_route(route.cells):
+        raise DemandForecastError(f"route_not_four_connected:{route.route_id}")
+    if grid is not None:
+        rows, cols, blocked = grid
+        for cell in route.cells:
+            if not (0 <= cell.row < rows and 0 <= cell.col < cols):
+                raise DemandForecastError(
+                    f"route_outside:{route.route_id}:{cell.row},{cell.col}"
+                )
+            if cell in blocked:
+                raise DemandForecastError(
+                    f"blocked_cell:{route.route_id}:{cell.row},{cell.col}"
+                )
     if route.packet_id is not None and (
         type(route.packet_id) is not str or not route.packet_id
     ):
         raise DemandForecastError(f"invalid_packet_id:{route.route_id}")
     if route.uav_id is not None and (type(route.uav_id) is not str or not route.uav_id):
         raise DemandForecastError(f"invalid_uav_id:{route.route_id}")
-    if route.collect_cell is not None and (
-        type(route.buoy_id) is not str or not route.buoy_id
-    ):
+    collect_index = _service_index(route, "collect", route.collect_cell, route.collect_index)
+    upload_index = _service_index(route, "upload", route.upload_cell, route.upload_index)
+    if collect_index is not None and upload_index is not None and upload_index <= collect_index:
+        raise DemandForecastError(f"upload_before_collection:{route.route_id}")
+    if collect_index is not None and (type(route.buoy_id) is not str or not route.buoy_id):
         raise DemandForecastError(f"missing_buoy:{route.route_id}")
+    return replace(
+        route,
+        collect_index=collect_index,
+        upload_index=upload_index,
+        collect_cell=None if collect_index is None else route.cells[collect_index],
+        upload_cell=None if upload_index is None else route.cells[upload_index],
+    )
 
 
-def _require_marker(route: TaskRoute, label: str, cell: GridCoord | None) -> None:
-    if cell is None:
-        return
-    if not isinstance(cell, GridCoord):
-        raise TypeError(f"{label} must be a GridCoord")
-    if cell not in route.cells:
-        raise DemandForecastError(f"{label}_off_route:{route.route_id}")
+def _service_index(
+    route: TaskRoute,
+    label: str,
+    cell: GridCoord | None,
+    index: int | None,
+) -> int | None:
+    if cell is None and index is None:
+        return None
+    if index is not None and (type(index) is not int or index < 0 or index >= len(route.cells)):
+        raise DemandForecastError(f"invalid_{label}_index:{route.route_id}")
+    if cell is not None and not isinstance(cell, GridCoord):
+        raise TypeError(f"{label}_cell must be a GridCoord")
+    if index is None:
+        assert cell is not None
+        matches = [position for position, item in enumerate(route.cells) if item == cell]
+        if not matches:
+            raise DemandForecastError(f"{label}_cell_off_route:{route.route_id}")
+        if len(matches) != 1:
+            raise DemandForecastError(f"ambiguous_{label}_index:{route.route_id}")
+        return matches[0]
+    if cell is not None and route.cells[index] != cell:
+        raise DemandForecastError(f"{label}_index_mismatch:{route.route_id}")
+    return index
 
 
-def _route_is_active(route: TaskRoute, packets: dict[str, DataPacket]) -> bool:
-    if route.packet_id is None:
-        return True
-    packet = packets.get(route.packet_id)
-    if packet is None or packet.location in _TERMINAL:
+def _prepare(
+    route: TaskRoute,
+    resources: TaskResourceState,
+    packets: dict[str, DataPacket],
+) -> TaskRoute | None:
+    packet = None if route.packet_id is None else packets.get(route.packet_id)
+    if route.packet_id is not None:
+        if packet is None or packet.location in _TERMINAL:
+            return None
+        if not _assigned(route, resources, packet):
+            return None
+        if not _meets_deadline(route, packet):
+            return None
+        if not _packet_schedule(route, packet, resources.step):
+            return None
+    return _suffix(route, resources.step)
+
+
+def _assigned(route: TaskRoute, resources: TaskResourceState, packet: DataPacket) -> bool:
+    if route.buoy_id is not None and route.buoy_id != packet.source_buoy_id:
         return False
-    last_step = route.start_step + len(route.cells) - 1
-    return last_step <= packet.deadline_step
+    if route.uav_id is None:
+        return False
+    vehicle = next((item for item in resources.uavs if item.uav_id == route.uav_id), None)
+    if vehicle is None or vehicle.mode is not UAVMode.ON_MISSION:
+        return False
+    if packet.location is PacketLocation.IN_UAV_CACHE and packet.holder_id != route.uav_id:
+        return False
+    return True
+
+
+def _meets_deadline(route: TaskRoute, packet: DataPacket) -> bool:
+    upload_step = _event_step(route, route.upload_index)
+    collect_step = _event_step(route, route.collect_index)
+    if upload_step is not None:
+        return upload_step <= packet.deadline_step
+    if collect_step is not None:
+        return collect_step <= packet.deadline_step
+    return True
+
+
+def _packet_schedule(route: TaskRoute, packet: DataPacket, step: int) -> bool:
+    collect_step = _event_step(route, route.collect_index)
+    upload_step = _event_step(route, route.upload_index)
+    if packet.location is PacketLocation.AT_BUOY:
+        return collect_step is not None and collect_step >= step
+    if packet.location is PacketLocation.IN_UAV_CACHE:
+        if collect_step is not None and collect_step >= step:
+            return False
+        return upload_step is not None and upload_step >= step
+    return False
+
+
+def _event_step(route: TaskRoute, index: int | None) -> int | None:
+    if index is None:
+        return None
+    return route.start_step + index
+
+
+def _suffix(route: TaskRoute, step: int) -> TaskRoute | None:
+    offset = 0 if route.start_step >= step else step - route.start_step
+    if offset >= len(route.cells):
+        return None
+    collect_index = _future_index(route.collect_index, offset)
+    upload_index = _future_index(route.upload_index, offset)
+    if route.packet_id is not None and collect_index is None and upload_index is None:
+        return None
+    cells = route.cells[offset:]
+    return replace(
+        route,
+        cells=cells,
+        start_step=route.start_step + offset,
+        collect_index=collect_index,
+        upload_index=upload_index,
+        collect_cell=None if collect_index is None else cells[collect_index],
+        upload_cell=None if upload_index is None else cells[upload_index],
+    )
+
+
+def _future_index(index: int | None, offset: int) -> int | None:
+    if index is None or index < offset:
+        return None
+    return index - offset
 
 
 def _arrival_counts(
@@ -216,15 +379,15 @@ def _tagged(route: TaskRoute, weight: float) -> tuple[tuple[GridCoord, DemandUse
                 ),
             )
         )
-    if route.collect_cell is not None:
+    if route.collect_index is not None:
         buoy_id = route.buoy_id
         if type(buoy_id) is not str:
             raise DemandForecastError(f"missing_buoy:{route.route_id}")
-        index = route.cells.index(route.collect_cell)
-        step = route.start_step + index
+        cell = route.cells[route.collect_index]
+        step = route.start_step + route.collect_index
         tagged.append(
             (
-                route.collect_cell,
+                cell,
                 DemandUse(
                     task_id,
                     route.route_id,
@@ -237,7 +400,7 @@ def _tagged(route: TaskRoute, weight: float) -> tuple[tuple[GridCoord, DemandUse
         )
         tagged.append(
             (
-                route.collect_cell,
+                cell,
                 DemandUse(
                     task_id,
                     route.route_id,
@@ -248,12 +411,12 @@ def _tagged(route: TaskRoute, weight: float) -> tuple[tuple[GridCoord, DemandUse
                 ),
             )
         )
-    if route.upload_cell is not None:
-        index = route.cells.index(route.upload_cell)
-        step = route.start_step + index
+    if route.upload_index is not None:
+        cell = route.cells[route.upload_index]
+        step = route.start_step + route.upload_index
         tagged.append(
             (
-                route.upload_cell,
+                cell,
                 DemandUse(
                     task_id,
                     route.route_id,

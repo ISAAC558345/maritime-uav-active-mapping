@@ -124,3 +124,13 @@ mission:
       size_bits: 100
       importance: 2
       deadline_step: 1
+  candidate_routes:
+    - id: pkt_a_stay
+      task_id: pkt_a
+      packet_id: pkt_a
+      uav_id: uav_0
+      buoy_id: buoy_a
+      start_step: 0
+      cells: [[0, 0], [0, 0]]
+      collect_index: 0
+      upload_index: 1
