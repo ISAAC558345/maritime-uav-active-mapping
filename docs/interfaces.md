@@ -1,6 +1,6 @@
 # Interfaces
 
-The contracts live in `src/maritime_uav/core/interfaces.py`. The data containers live in `src/maritime_uav/core/types.py`. Protocol bodies and concrete classes both raise `NotImplementedError`. Calling a protocol does not return an empty action, an empty forecast, or a zero reward.
+The contracts live in `src/maritime_uav/core/interfaces.py`. The data containers live in `src/maritime_uav/core/types.py`. Protocol bodies that have no implementation raise `NotImplementedError`. Calling a protocol does not return an empty action, an empty forecast, or a zero reward.
 
 Time is an integer decision index, `step`. One committed step applies `move`, then `sense`, then `communicate`. Observations produced by that step carry the same `step`. `time_s` is `None` until `undetermined.step_duration_s` is set. A decision view is aligned only when the belief, task resources, and risk budget share that step.
 
@@ -75,7 +75,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages to `to_step` times the decision period from time 0. Rejects a negative step and a backward time. Keeps each direct observation step, sample time, and source. |
 | `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Predicts to each sample time, then refreshes the matching record. The same id and contents are ignored, even after the clock moves. Different contents are rejected. A new id sampled before the posterior clock is rejected. A degenerate azimuth is noted and skipped. |
 | `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |
-| `DemandPredictor.predict` | Belief and resources. | `tuple[RegionDemand, ...]`. | Uses routes and visit counts at the resource step. |
+| `DemandPredictor.predict` | Belief and resources. | `tuple[RegionDemand, ...]`. | Uses routes and visit counts at the resource step. A named UAV is kept only while it stands on the first remaining cell. |
 | `GenerativeModel.step` | `SimulatedState`, `JointAction`, branch generator. | `TransitionSample`. | Rolls one branch forward. Live state is not an argument. |
 | `GenerativeModel.log_likelihood` | `SimulatedState`, `Observation`. | Natural log likelihood. | Scores the observation under the hypothesis. |
 | `ProposalPolicy.propose` | Belief, resources, risk. | Candidate `JointAction` values. | Shared decision view only. |
@@ -86,7 +86,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `GraphEncoder.encode` | Belief, resources, demand. | `GraphFeatures`. | Relation encoding, not a covariance write. |
 | `ValueModel.value` | `GraphFeatures`. | Feature score. | Not the delivery reward. |
 
-Concrete classes: `GridMaritimeEnv` implements motion, `PhysicalMaritimeEnv` implements the physical clock, `PhasedMissionEnv` implements sensing and delivery, `SpatiotemporalBeliefMap` implements the shared posterior, and `RouteDemandPredictor` implements the route-and-history forecast. `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`. The mission view's belief layers stay empty. `assimilate_step` in `runners` turns that view's observation batch into the next decision posterior. The mission environment does not call the demand predictor, and the forecast is not added to the delivery reward.
+Concrete classes: `GridMaritimeEnv` implements motion, `PhysicalMaritimeEnv` implements the physical clock, `PhasedMissionEnv` implements sensing and delivery, `SpatiotemporalBeliefMap` implements the shared posterior, `RouteDemandPredictor` implements the route-and-history forecast, and `ExplicitGenerativeModel` implements an isolated mission branch. `run_study` compares the direct route, the detour after the new pilot, and the same path with that pilot withheld. `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`. The mission view's belief layers stay empty. `assimilate_step` in `runners` turns that view's observation batch into the next decision posterior. The mission environment does not call the demand predictor, and the forecast is not added to the delivery reward.
 
 `PomcpowPlanner` is constructed with a `BeliefMapModel`, a `GenerativeModel`, and a `ProposalPolicy`. That records the search wiring. `plan` does not call them while search is unimplemented, and the environment object is not stored.
 
@@ -120,7 +120,7 @@ Model roles:
 | `world_model.type: explicit_physics_and_statistics` | `ExplicitGenerativeModel` |
 | `mutates_live_environment: false` | Search isolation rule |
 
-`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. Both live environments report mission risk as `not_assessed` even though the 0.01 limit is retained. A physical scenario may store an explicit survivor threshold; its status is then `not_assessed` rather than a computed risk. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`. `configs/scenarios/small_grid.yaml` is the non-executable route illustration. `configs/scenarios/motion_debug.yaml` is the runnable motion snapshot. `configs/scenarios/physical_debug.yaml` is the runnable physical snapshot and does not fill the null research parameters.
+`undetermined.survivor_conditional_risk_limit: null` matches `RiskBudget.survivor_conditional_risk_limit` when the survivor constraint is not configured. Both live environments report mission risk as `not_assessed` even though the 0.01 limit is retained. A physical scenario may store an explicit survivor threshold; its status is then `not_assessed` rather than a computed risk. Debug grid size is `debug_suggestions.grid_rows: 2` and `debug_suggestions.grid_cols: 3`. `configs/scenarios/small_grid.yaml` is the non-executable route illustration. `configs/scenarios/motion_debug.yaml` is the runnable motion snapshot. `configs/scenarios/physical_debug.yaml` is the runnable physical snapshot and does not fill the null research parameters. `configs/scenarios/active_refresh.yaml` is the paired detour scenario. Its loss, residual scale, seed, and deadlines are simulation settings, not a measured sea state.
 
 `DecisionView.time_s` is seconds since reset for `PhysicalMaritimeEnv` and `None` for `GridMaritimeEnv`. The view's belief layers stay empty in both modes. Propulsion joules and link diagnostics are runner reads, not planner inputs.
 

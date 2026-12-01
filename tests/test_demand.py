@@ -569,6 +569,13 @@ def test_arrivals_count_only_committed_cell_changes() -> None:
     assert continued.view.resources.visit_counts == (VisitCount(GridCoord(0, 1), 1),)
 
 
+def test_a_uav_off_the_remaining_route_drops_that_candidate() -> None:
+    on_route = predict(both_routes(), ())
+    assert any(item.cell == GridCoord(0, 0) for item in on_route)
+    shifted = UAVState("uav_0", GridCoord(1, 1), 1.0, (), UAVMode.ON_MISSION)
+    assert predict(both_routes(), (), uavs=(shifted,)) == ()
+
+
 def _grid(first: Move, second: Move) -> JointAction:
     return JointAction(
         (

@@ -1,6 +1,6 @@
 # Architecture
 
-The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, phased sensing and delivery, the shared map, and route demand are implemented. Search and learning are not. This document is not a report of an experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, phased sensing and delivery, the shared map, route demand, the explicit world model, and one paired refresh check are implemented. Search and learning are not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -28,7 +28,7 @@ flowchart TD
 | `demand` | Explicit calculation from candidate routes and visit counts. | Implemented. The forecast names the task, step, and layer. It does not emit a cell-visit reward or decide whether a detour is worth flying. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
-| `world_models` | Explicit physics and statistics. | Not implemented. The live physical model is not yet a search branch. |
+| `world_models` | Explicit physics and statistics. | Implemented in `ExplicitGenerativeModel`. A branch replays the mission transition from the scenario or an aligned posterior. It is not a belief-search solver. |
 | `planners` | POMCPOW-style weighted particle belief search. | Commits the joint action from the shared decision view. |
 | `safety` | Mission risk, survivor-conditional risk, return, battery, and deadlines. | Not implemented. The motion environment does not treat a retained risk limit as a safety clearance. |
 | `runners` | Live interaction, training, and evaluation. | Not present yet. Notes are in `src/maritime_uav/runners/README.md`. |
