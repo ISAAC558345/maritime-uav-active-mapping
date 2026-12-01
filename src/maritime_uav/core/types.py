@@ -162,11 +162,21 @@ class TaskRoute:
     """A candidate future task route.
 
     Routes are inputs to information-demand prediction. Visiting a cell on a
-    route does not by itself add a reward.
+    route does not by itself add a reward. ``start_step`` is the decision
+    step at ``cells[0]``; later cells follow one step apart. ``collect_cell``
+    and ``upload_cell`` name where that task gathers and returns data. Several
+    routes may share one ``task_id``.
     """
 
     route_id: str
     cells: tuple[GridCoord, ...]
+    task_id: str = ""
+    packet_id: str | None = None
+    uav_id: str | None = None
+    start_step: int = 0
+    collect_cell: GridCoord | None = None
+    upload_cell: GridCoord | None = None
+    buoy_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,7 +321,11 @@ class LinkFieldBelief:
 
 @dataclass(frozen=True, slots=True)
 class VisitCount:
-    """Historical visits used with candidate routes to forecast demand."""
+    """Arrivals into one cell, used with candidate routes to forecast demand.
+
+    A stay, a rejected action, and a move that does not change the cell are
+    not arrivals. This count is not a reward.
+    """
 
     cell: GridCoord
     count: int
@@ -423,6 +437,8 @@ class TaskResourceState:
 
     Known packets can be a subset of the packets that exist in the simulator.
     How an uncollected packet becomes known is an open configuration item.
+    ``visit_counts is None`` when arrival history was not supplied. An empty
+    tuple means that history is known and no cell has a recorded arrival.
     """
 
     information_class: ClassVar[str] = "decision_visible"
@@ -430,7 +446,7 @@ class TaskResourceState:
     uavs: tuple[UAVState, ...]
     packets: tuple[DataPacket, ...]
     routes: tuple[TaskRoute, ...]
-    visit_counts: tuple[VisitCount, ...]
+    visit_counts: tuple[VisitCount, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,13 +546,40 @@ class GraphFeatures:
 
 
 @dataclass(frozen=True, slots=True)
+class DemandUse:
+    """One future information need inside a cell forecast.
+
+    ``weight`` is that route's share of its task. ``layer`` and ``subject``
+    say which information the task will use. ``step`` is the decision step.
+    """
+
+    task_id: str
+    route_id: str
+    step: int
+    layer: MapLayerKind
+    subject: str
+    weight: float
+
+
+@dataclass(frozen=True, slots=True)
 class RegionDemand:
-    """Explicit demand forecast for one cell. This is not a visit bonus."""
+    """Explicit demand forecast for one cell. This is not a visit bonus.
+
+    ``route_demand`` sums the route weights of the information uses at this
+    cell. ``history_demand`` is the raw arrival count when history was
+    supplied, and zero when it was not. ``demand`` applies the predictor
+    weights. History is not copied onto each layer; ``uses`` keeps the step
+    and layer breakdown.
+    """
 
     cell: GridCoord
     demand: float
     supporting_route_ids: tuple[str, ...]
     visit_count: int
+    route_demand: float = 0.0
+    history_demand: float = 0.0
+    history_known: bool = False
+    uses: tuple[DemandUse, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

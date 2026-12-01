@@ -120,8 +120,11 @@ class DemandPredictor(Protocol):
         """Forecast regional information demand at ``resources.step``.
 
         Version 1 uses ``resources.routes`` and ``resources.visit_counts``.
-        ``belief`` supplies map identity only. The forecast is not a reward
-        for entering a cell.
+        ``belief`` supplies map identity only and does not change the numbers.
+        Each cell record names the future task, decision step, layer, and
+        subject. A missing visit history is not the same as a supplied zero.
+        The forecast is not a reward for entering a cell and does not decide
+        whether a detour is worth flying.
         """
         raise NotImplementedError("Abstract interface.")
 

@@ -8,7 +8,7 @@
 
 ## 当前状态
 
-**二维栅格运动、物理模型、分阶段感知和交付，以及共享概率地图已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。需求预测、世界模型、信念搜索和学习算法都尚未实现。
+**二维栅格运动、物理模型、分阶段感知和交付、共享概率地图，以及路线需求预测已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。路线需求标明未来哪项任务会在哪一步使用哪个格子的哪类信息。它不是进入格子的奖励。世界模型、信念搜索和学习算法都尚未实现。
 
 公开仓库：https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -25,7 +25,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_mission_check.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `66 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `96 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。
 
 ## 运动规则
 
@@ -65,14 +65,16 @@ py -3.13 -m venv .venv
 - `GridMaritimeEnv` 中的确定性双机栅格运动，包括重置、同步步进、联合拒绝、坐标与路线校验，以及运动测试截断。
 - `PhysicalMaritimeEnv` 和 `load_physical_scenario`：同样的离散运动，再加上风场、浮标、推进能耗、空速限制和有向链路。
 - `PhasedMissionEnv` 和 `load_mission_scenario`：观测、导频时间、采集、缓存所有权、岸站回传、截止期，以及整步飞行失败。
-- 地图、需求、世界模型、搜索和学习模块的契约仍然保留，这些类会以 `NotImplementedError` 拒绝调用。
+- `SpatiotemporalBeliefMap`：两机共享的风场、浮标和链路后验。任务视图中的信念层仍为空，`assimilate_step` 融合返回的观测批次。
+- `RouteDemandPredictor`：由候选路线和到达次数给出可解释的需求。该预测不加进交付收益。
+- 世界模型、搜索和学习模块的契约仍然保留，这些类会以 `NotImplementedError` 拒绝调用。
 - 区分已确认设定、调试场景和未填写研究参数的配置模板。
 
 `is_legal_move` 只判断共边相邻。边界、不可通行格和联合冲突由 `GridMaritimeEnv.check_action` 检查。
 
 ## 尚未实现
 
-- 需求计算和生成模型。任务观测会返回给调用者。运行器负责融合，环境本身不保存后验。
+- 生成式世界模型。任务观测会返回给调用者。运行器负责融合，环境本身不保存后验。调用者可以预测需求，任务环境不会主动调用该预测。
 - 风险评估、返航概率和连续安全间隔。任务风险阈值保留为 `not_assessed`。
 - POMCPOW 搜索、HGT 编码器、MLP 价值头和 PPO 候选策略。
 - 训练、评估、基线与消融实验。
@@ -123,7 +125,7 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/physics/` | 坐标、风场、浮标、旋翼功率和链路。 |
 | `src/maritime_uav/sensing/` | 未来的分阶段通感记录。目前只有说明。 |
 | `src/maritime_uav/mapping/` | 风场和链路的 GP–Kalman，浮标位置的 EKF。 |
-| `src/maritime_uav/demand/` | 由路线和历史统计显式计算的信息需求。目前只有骨架。 |
+| `src/maritime_uav/demand/` | 由路线和到达次数显式计算的信息需求。该预测不是访问奖励。 |
 | `src/maritime_uav/world_models/` | 搜索分支上的生成模型与观测似然。目前只有骨架。 |
 | `src/maritime_uav/planners/` | 决定最终联合动作的 POMCPOW 式搜索。目前只有骨架。 |
 | `src/maritime_uav/models/` | HGT 编码器与 MLP 价值头。目前只有骨架。 |
@@ -132,7 +134,7 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/runners/` | 已提交步之间的信念更新。训练和评估仍在后面。 |
 | `src/maritime_uav/utils/` | 未来的编号、随机种子和配置合并。 |
 | `scripts/` | 无界面的运动检查、物理检查和任务检查。 |
-| `tests/` | 运动、物理、任务交付和概率地图验收测试。搜索和学习尚未测试。 |
+| `tests/` | 运动、物理、任务交付、概率地图和需求预测验收测试。搜索和学习尚未测试。 |
 | `docs/` | 架构、接口、假设、测试、参考资料和许可。 |
 
 `physics/` 和 `sensing/` 可以导入。`runners/` 和 `utils/` 目前只有说明，还不是可导入的包。
@@ -153,13 +155,13 @@ Python 最低版本为 3.11。本仓库是新建项目，没有需要保留的�
 
 ## 后续开发顺序
 
-第 1、2、3、4 步已经实现。第 5 至第 10 步尚未实现。
+第 1 至第 5 步已经实现。第 6 至第 10 步尚未实现。
 
 1. 二维栅格环境。已实现，并包含坐标、路线和联合动作检查。
 2. 动态环境与物理模型。已按 [docs/physics.md](docs/physics.md) 中的验收模型实现。
 3. 分阶段通感与数据交付。已在 `PhasedMissionEnv` 中实现。调试路径在第 0 步采集，第 1 步交付。
 4. 概率地图、老化及共享。已在 `SpatiotemporalBeliefMap` 中实现。任务环境返回的信念层仍为空，`assimilate_step` 根据观测批次生成下一次决策的后验。
-5. 未来区域信息需求预测。
+5. 未来区域信息需求预测。已在 `RouteDemandPredictor` 中实现。格子记录写明任务、步号、图层和对象。它不判断绕路是否值得。
 6. 可采样世界模型。
 7. 主动绕路的小规模机制验证。
 8. POMCPOW 式信念搜索。

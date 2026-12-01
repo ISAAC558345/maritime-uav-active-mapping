@@ -1,6 +1,6 @@
 # Architecture
 
-The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, and phased sensing and delivery are implemented. Map filtering, demand prediction, search, and learning are not. This document is not a report of an experiment.
+The research loop below is the intended system. Discrete two-UAV grid motion, the physical environment, phased sensing and delivery, the shared map, and route demand are implemented. Search and learning are not. This document is not a report of an experiment.
 
 ## Research loop
 
@@ -25,7 +25,7 @@ flowchart TD
 | --- | --- | --- |
 | `envs` | `GridMaritimeEnv`, `PhysicalMaritimeEnv`, and `PhasedMissionEnv`. | Mission mode senses, collects, and delivers. It does not update a posterior or assess failure probability. |
 | `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Implemented. The runner, not the environment, owns the posterior. |
-| `demand` | Explicit calculation from candidate routes and visit counts. | Forecasts need. It does not emit a cell-visit reward. |
+| `demand` | Explicit calculation from candidate routes and visit counts. | Implemented. The forecast names the task, step, and layer. It does not emit a cell-visit reward or decide whether a detour is worth flying. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
 | `world_models` | Explicit physics and statistics. | Not implemented. The live physical model is not yet a search branch. |

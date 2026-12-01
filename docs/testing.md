@@ -1,6 +1,6 @@
 # Testing
 
-`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. `tests/test_mission_delivery.py` checks step indexing, on-time reward, ownership, sensor layers, slot gates, whole-step flight failure, and atomic rejection. `tests/test_belief_map.py` checks the shared Kalman and EKF updates. Demand, search, and risk probability are not covered.
+`tests/test_grid_motion.py` checks discrete motion and the input-validation fixes. `tests/test_physical_model.py` checks the physical clock, wind, buoys, propulsion, links, envelope rejection, random streams, and the public decision view. `tests/test_mission_delivery.py` checks step indexing, on-time reward, ownership, sensor layers, slot gates, whole-step flight failure, and atomic rejection. `tests/test_belief_map.py` checks the shared Kalman and EKF updates. `tests/test_demand.py` checks the route forecast and arrival counts. Search and risk probability are not covered.
 
 ## Run
 
@@ -28,6 +28,8 @@ The shared-map commit was checked with Python 3.13.5. `pytest -q` reported `76 p
 The communication-settlement commit was checked with the same interpreter. `pytest -q` reported `79 passed`. The new mission tests use a communicate-phase wind of 15 m/s from a stated instant. At 11 s the finished 0.8 J pilot reply is kept, the 11–12 s collection spends nothing, and the other vehicle still collects 1 J from a buoy that started with 2 J. A reply cut at 10.5 s spends 0.1 J, a request cut before the reply spends nothing, and an upload that finished before the breach is voided with reward 0. `run_mission_check.py` still delivered 100 bits and reward 200.
 
 The observation-fusion commit was checked with the same interpreter. `pytest -q` reported `82 passed`. The default mission's `(0, 0)` wind sample at 10 s now fuses, and predicting to step 1 lands on 16 s. A contradictory zero-variance sample is rejected. A radar batch whose prior sits under the observer records a degenerate azimuth and still updates the other buoy with the textbook EKF. The same mission still delivered 100 bits and reward 200.
+
+The information-demand commit was checked with the same interpreter. `pytest -q` reported `96 passed`. The new tests use a direct route `(0,0)→(0,1)→(0,2)` and a detour `(0,0)→(1,0)→(1,1)→(1,2)→(0,2)`, both starting at step 1 and collecting and uploading at `(0,2)`. Deadline 5 keeps both at weight 1/2. Cell `(0,0)` then has route demand 1 and, with 4 arrivals at history weight 0.25, fused demand 2. Repeating the direct route id does not change those numbers. Raising the count from 4 to 7 changes only the history term, to demand 2.75. Deadline 3 drops the detour and gives the direct route weight 1. A packet that is at the shore, expired, lost, or missing drops both routes. An omitted visit history still returns the route forecast. A stay, a rejected action, a physical envelope rejection, and a mission failure that does not change the cell add no arrival. A mission failure after the move reaches the new cell counts that arrival. `run_motion_check.py` still printed the two-step snapshot. The physical script's two captured outputs matched at 3055 bytes. `run_mission_check.py` still delivered 100 bits and reward 200, and its two runs matched.
 
 ## Covered motion behavior
 
@@ -58,6 +60,14 @@ The observation-fusion commit was checked with the same interpreter. `pytest -q`
 - `100 bit / 100 bit/s` occupies 1 second. The tests cover an exact fit, a short slot, both sides of the SNR gate, insufficient buoy energy, transmission with a failed reception, and a link outside the service interval. Changing packet length, the pilot, or action order does not change the hidden physical state.
 - One vehicle can record a provisional upload and then breach the airspeed cap in the same step. That upload is voided, its old cache is lost, the packet it tried to collect stays at the buoy, and an earlier shore delivery remains. The other vehicle delivers and can continue. Both vehicles failing terminates the mission. A channel failure does not.
 - The same seed and actions match. A rejected reset, an illegal action, and a non-finite power leave the clock, positions, ledger, inventory, trace, and random state unchanged.
+
+## Covered demand behavior
+
+- Two routes of one task each receive weight 1/2, including a detour whose last step equals the deadline. A second task is normalized on its own.
+- Wind is recorded on every route cell. The collection cell also records the buoy position and the buoy-to-UAV link, and the upload cell records the UAV-to-shore link, each at the first cell where that action occurs.
+- An identical duplicate route id does not increase demand. A conflicting duplicate, an off-route collection cell, a boolean start step, a negative history weight, and a repeated visit cell are rejected.
+- Changing the arrival count changes `history_demand` and the fused demand only. `visit_counts is None` keeps the route term and sets `history_known` false. A delivered, expired, lost, or unknown packet removes its routes and can leave a history-only cell.
+- Grid and physical commits count a cell change. Stays, illegal actions, and an uncommitted envelope breach do not. A mission vehicle that fails only after arriving is counted; one that fails without leaving its cell is not. The delivery reward stays unchanged.
 
 ## Later behavior
 

@@ -7,7 +7,8 @@ here and do not advance the episode when they fail.
 The stage does not sense, communicate, filter a map, consume physical energy,
 or assess flight risk. Battery is the configured placeholder copied forward.
 Delivery reward is 0 because nothing is delivered. Reaching the shore cell
-does not end the mission or count as landing.
+does not end the mission or count as landing. A committed move into a
+different cell records one arrival. Staying and a rejected action do not.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from maritime_uav.core.types import (
     UAVAction,
     UAVMode,
     UAVState,
+    VisitCount,
 )
 from maritime_uav.envs.errors import EpisodeClosedError, IllegalActionError
 from maritime_uav.envs.scenario import MotionScenario
@@ -64,6 +66,7 @@ class GridMaritimeEnv:
         self._step = 0
         self._uavs: tuple[UAVState, ...] = ()
         self._trace: tuple[tuple[UAVState, ...], ...] = ()
+        self._arrivals: dict[GridCoord, int] = {}
         self._rng = random.Random(0)
 
     @property
@@ -102,6 +105,7 @@ class GridMaritimeEnv:
         self._step = 0
         self._ready = True
         self._closed = False
+        self._arrivals = {}
         self._trace = (self._uavs,)
         return self._view()
 
@@ -152,11 +156,22 @@ class GridMaritimeEnv:
             item.uav_id: _destination(starts[item.uav_id], item.move)
             for item in action.actions
         }
+        for uav in self._uavs:
+            target = targets[uav.uav_id]
+            if target != uav.cell:
+                self._note_arrival(target)
         self._uavs = tuple(
             replace(uav, cell=targets[uav.uav_id]) for uav in self._uavs
         )
         self._step += 1
         self._trace = self._trace + (self._uavs,)
+
+    def _note_arrival(self, cell: GridCoord) -> None:
+        self._arrivals[cell] = self._arrivals.get(cell, 0) + 1
+
+    def _visit_counts(self) -> tuple[VisitCount, ...]:
+        ordered = sorted(self._arrivals.items(), key=lambda item: (item[0].row, item[0].col))
+        return tuple(VisitCount(cell, count) for cell, count in ordered)
 
     def _require_open(self) -> None:
         if not self._ready or self._closed:
@@ -272,7 +287,7 @@ class GridMaritimeEnv:
                 uavs=self._uavs,
                 packets=(),
                 routes=self._scenario.routes,
-                visit_counts=(),
+                visit_counts=self._visit_counts(),
             ),
             risk=RiskBudget(
                 step=step,
