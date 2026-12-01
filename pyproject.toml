@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "maritime-uav-active-mapping"
 version = "0.0.0"
-description = "Task-driven active mapping for maritime UAVs. Grid motion, a physical environment, and phased sensing and delivery are implemented."
+description = "Task-driven active mapping for maritime UAVs. Grid motion, a physical environment, phased sensing and delivery, and a shared probabilistic map are implemented."
 readme = "README.md"
 requires-python = ">=3.11"
 classifiers = [

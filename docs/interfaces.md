@@ -24,7 +24,7 @@ Time is an integer decision index, `step`. One committed step applies `move`, th
 
 `WorldState` holds true buoy offsets, true wind, true links, the full packet set, and the simulator copy of vehicle state. Its random generator is not a field. The generator stays private to `GridMaritimeEnv`.
 
-`BeliefState` holds wind posteriors, per-buoy EKF posteriors, designated-link posteriors, and the observation ids already applied. It has no true-state fields.
+`BeliefState` holds wind posteriors, per-buoy EKF posteriors, designated-link posteriors, and the observation ids already applied. It has no true-state fields. `time_s` is the posterior clock. `observed_at_time_s` on a record is the last direct measurement of that record. A neighbour can lose uncertainty through correlation without receiving a direct observation time.
 
 `SimulatedState` repeats the hidden fields because a branch is a hypothesized world. It also carries `branch_id`. Producing a successor replaces the value. Search must not use that object as the live `WorldState`.
 
@@ -72,8 +72,8 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `PhasedMissionEnv.step` | `JointAction` for the vehicles still on the mission. | `EnvironmentStep`. | Uses step `t` for observations and deliveries and returns the view at `t + 1`. `delivered_bits` is the raw on-time total. `reward` is `size_bits * importance` for those packets. `failure` is the first flight failure in scenario order. `failures` lists every flight failure in the step. A finite airspeed breach fails that vehicle and still commits the step. Overflow and unusable geometry raise `PhysicalStateError` and commit nothing. |
 | `PhasedMissionEnv.mission_costs` and `comm_events` | None. | Joules and communication results. | Read the last committed step. They do not advance time and are not fields of `DecisionView`. |
 | `PhysicalMaritimeEnv.propulsion_report` and `link_report` | None. | Ledger and link copies. | Read the last committed diagnostics. They do not advance time and are not part of `DecisionView`. |
-| `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior. Keeps the last observation step and source. |
-| `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Refreshes matching layer and subject. Drops ids already seen. |
+| `BeliefMapModel.predict` | `BeliefState`, `to_step`. | `BeliefState`. | Ages the posterior by one decision period per step. Keeps each direct observation step, sample time, and source. |
+| `BeliefMapModel.update` | `BeliefState`, `ObservationBatch`. | `BeliefState`. | Predicts to each sample time, then refreshes the matching record. A repeated id is fused once. The same id with different contents is rejected. A sample earlier than the posterior clock is rejected. |
 | `BeliefMapModel.sample` | Belief, resources, `branch_id`, caller `random.Random`. | `SimulatedState`. | Draws hypothesized truth. Does not read the live generator. |
 | `DemandPredictor.predict` | Belief and resources. | `tuple[RegionDemand, ...]`. | Uses routes and visit counts at the resource step. |
 | `GenerativeModel.step` | `SimulatedState`, `JointAction`, branch generator. | `TransitionSample`. | Rolls one branch forward. Live state is not an argument. |
@@ -86,7 +86,7 @@ Packet ownership is one record in the task inventory. `UAVState.cache` repeats i
 | `GraphEncoder.encode` | Belief, resources, demand. | `GraphFeatures`. | Relation encoding, not a covariance write. |
 | `ValueModel.value` | `GraphFeatures`. | Feature score. | Not the delivery reward. |
 
-Concrete classes: `GridMaritimeEnv` implements motion, `PhysicalMaritimeEnv` implements the physical clock, and `PhasedMissionEnv` implements sensing and delivery. `SpatiotemporalBeliefMap`, `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`.
+Concrete classes: `GridMaritimeEnv` implements motion, `PhysicalMaritimeEnv` implements the physical clock, `PhasedMissionEnv` implements sensing and delivery, and `SpatiotemporalBeliefMap` implements the shared posterior. `RouteDemandPredictor`, `ExplicitGenerativeModel`, `PomcpowPlanner`, `PPOProposalPolicy`, `RiskBudgetGuard`, `HGTGraphEncoder`, and `MLPValueHead` still raise `NotImplementedError`. The mission view's belief layers stay empty. `assimilate_step` in `runners` turns that view's observation batch into the next decision posterior.
 
 `PomcpowPlanner` is constructed with a `BeliefMapModel`, a `GenerativeModel`, and a `ProposalPolicy`. That records the search wiring. `plan` does not call them while search is unimplemented, and the environment object is not stored.
 

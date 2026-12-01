@@ -3,10 +3,11 @@ schema_version: 1
 project:
   name: maritime-uav-active-mapping
   package: maritime_uav
-  status: phased_sensing_delivery
+  status: shared_belief_map
   grid_motion_implemented: true
   physical_model_implemented: true
   sensing_delivery_implemented: true
+  belief_map_implemented: true
   later_stages_implemented: false
 
 # Settings fixed for the first version. Do not treat debug_suggestions or

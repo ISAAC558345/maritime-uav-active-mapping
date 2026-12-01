@@ -1,11 +1,13 @@
 """Module contracts.
 
 These protocols are the shared signatures. The decision index is ``step``.
-Physical and mission modes also report ``DecisionView.time_s``. Map filtering,
-demand, world-model search, proposals, and learning still raise
-``NotImplementedError``. One committed step uses ``PHASE_ORDER``. Physical
-mode reserves sensing and communication. Mission mode fills those phases with
-measurements, collection, and delivery.
+Physical and mission modes also report ``DecisionView.time_s``. The shared
+map filters wind, buoy position, and link residuals. Demand, world-model
+search, proposals, and learning still raise ``NotImplementedError``. One
+committed step uses ``PHASE_ORDER``. Physical mode reserves sensing and
+communication. Mission mode fills those phases with measurements, collection,
+and delivery. The mission environment still returns an empty belief; the
+runner holds the posterior.
 """
 
 from __future__ import annotations
@@ -65,17 +67,22 @@ class BeliefMapModel(Protocol):
     def predict(self, belief: BeliefState, *, to_step: int) -> BeliefState:
         """Propagate the posterior from ``belief.step`` to ``to_step``.
 
-        Aging may change means and covariances. It keeps the last observation
-        step and source, and it does not mark an entire cell as known.
+        Aging may change means and covariances. It keeps each record's last
+        direct observation step, sample time, and source. Spatial correlation
+        may reduce a neighbour's covariance without giving that neighbour a
+        direct observation time. Aging does not mark an entire cell as known.
         """
         raise NotImplementedError("Abstract interface.")
 
     def update(self, belief: BeliefState, observations: ObservationBatch) -> BeliefState:
         """Refresh records that match a new observation's layer and subject.
 
-        An observation id already listed in ``seen_observation_ids`` is shared
-        duplicate input and does not create a second update. Other layers and
-        other subjects stay on their previous posterior.
+        Observations are applied at their sample times. An id already listed
+        in ``seen_observation_ids`` is fused once; the same id with different
+        contents is rejected. A sample time earlier than the posterior clock
+        is rejected. Other layers and other subjects stay on their previous
+        posterior, except for covariance that correlation couples to the
+        measured subject.
         """
         raise NotImplementedError("Abstract interface.")
 

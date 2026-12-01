@@ -24,7 +24,7 @@ flowchart TD
 | Module | Planned method | Boundary |
 | --- | --- | --- |
 | `envs` | `GridMaritimeEnv`, `PhysicalMaritimeEnv`, and `PhasedMissionEnv`. | Mission mode senses, collects, and delivers. It does not update a posterior or assess failure probability. |
-| `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Not implemented. Will own the posterior covariance. |
+| `mapping` | Spatiotemporal GP–Kalman for wind and designated links. EKF for each buoy identity. | Implemented. The runner, not the environment, owns the posterior. |
 | `demand` | Explicit calculation from candidate routes and visit counts. | Forecasts need. It does not emit a cell-visit reward. |
 | `models` | HGT relation encoder and MLP value head. | Features guide learning and search. They do not replace covariance. |
 | `policies` | PPO proposal policy. | Produces candidates and scheduling choices. It does not commit the executed action. |
@@ -62,7 +62,7 @@ HGT encoding, when it exists, reads the belief, reported resources, and demand. 
 
 `policies` will depend on `models`. `models` read decision-visible types and do not import a live environment.
 
-`world_models` will depend on `physics` and `sensing` when search is implemented. `PhysicalMaritimeEnv` already uses `physics` for a committed step. Sensing is still notes only.
+`world_models` will depend on `physics` and `sensing` when search is implemented. `PhysicalMaritimeEnv` already uses `physics` for a committed step. `SpatiotemporalBeliefMap` updates the shared posterior outside the environment.
 
 `core` depends only on the Python standard library. No module imports PyTorch.
 
