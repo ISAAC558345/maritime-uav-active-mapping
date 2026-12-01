@@ -65,12 +65,15 @@ class BeliefMapModel(Protocol):
     """Probabilistic map: GP-Kalman wind and links, EKF buoy positions."""
 
     def predict(self, belief: BeliefState, *, to_step: int) -> BeliefState:
-        """Propagate the posterior from ``belief.step`` to ``to_step``.
+        """Propagate the posterior to the decision time of ``to_step``.
 
-        Aging may change means and covariances. It keeps each record's last
-        direct observation step, sample time, and source. Spatial correlation
-        may reduce a neighbour's covariance without giving that neighbour a
-        direct observation time. Aging does not mark an entire cell as known.
+        The target time is ``to_step`` times the decision period, measured
+        from the episode origin at time 0. A negative step, a backward step,
+        or a target earlier than the posterior clock is rejected. Aging may
+        change means and covariances. It keeps each record's last direct
+        observation step, sample time, and source. Spatial correlation may
+        reduce a neighbour's covariance without giving that neighbour a
+        direct observation time.
         """
         raise NotImplementedError("Abstract interface.")
 
@@ -78,11 +81,14 @@ class BeliefMapModel(Protocol):
         """Refresh records that match a new observation's layer and subject.
 
         Observations are applied at their sample times. An id already listed
-        in ``seen_observation_ids`` is fused once; the same id with different
-        contents is rejected. A sample time earlier than the posterior clock
-        is rejected. Other layers and other subjects stay on their previous
-        posterior, except for covariance that correlation couples to the
-        measured subject.
+        in ``seen_observation_ids`` is checked before the clock: the same
+        contents are ignored, and different contents are rejected. A new id
+        whose sample time is earlier than the posterior clock is rejected.
+        A buoy observation whose azimuth cannot be linearised is recorded in
+        ``fusion_notes`` and does not refresh that buoy. Other observations
+        in the batch still fuse. Other layers and other subjects stay on
+        their previous posterior, except for covariance that correlation
+        couples to the measured subject.
         """
         raise NotImplementedError("Abstract interface.")
 

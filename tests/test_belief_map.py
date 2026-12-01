@@ -20,9 +20,11 @@ from maritime_uav.core.types import (
     Observation,
     ObservationBatch,
     ObservationSource,
+    SenseRequest,
     TaskResourceState,
 )
-from maritime_uav.mapping import MapUpdateError, SpatiotemporalBeliefMap
+from maritime_uav.envs import PhasedMissionEnv, load_mission_scenario
+from maritime_uav.mapping import MapUpdateError, SpatiotemporalBeliefMap, reported_buoy_xy
 from maritime_uav.mapping.prior import MapPrior
 from maritime_uav.physics.coordinates import cell_center_m
 from maritime_uav.physics.links import LinkEnd, propagation
@@ -178,8 +180,18 @@ def test_duplicate_id_does_not_shrink_covariance_again() -> None:
     assert repeated.seen_observation_ids == shared.seen_observation_ids
     with pytest.raises(MapUpdateError, match="observation_conflict"):
         model.update(shared, _batch(_observation(value=(9.0, 9.0))))
+    aged = model.predict_time(shared, 10.0)
+    replayed = model.update(aged, _batch(first))
+    assert replayed.wind_covariance_east == aged.wind_covariance_east
+    assert replayed.time_s == pytest.approx(10.0)
     with pytest.raises(MapUpdateError, match="late_observation"):
-        model.update(model.predict_time(shared, 10.0), _batch(first))
+        model.update(aged, _batch(_observation(observation_id="obs-wind-late", time_s=0.0)))
+    mixed = model.update(
+        aged,
+        _batch(first, _observation(observation_id="obs-wind-new", value=(0.5, -0.5), time_s=10.0)),
+    )
+    assert mixed.seen_observation_ids == ("obs-wind-0", "obs-wind-1", "obs-wind-new")
+    assert mixed.wind_covariance_east != aged.wind_covariance_east
 
 
 def test_buoy_ekf_matches_the_linearised_update_and_keeps_identity() -> None:
@@ -327,3 +339,145 @@ def test_runner_ages_to_the_next_decision_and_sample_uses_the_caller_rng() -> No
     assert model.predict_time(posterior, 16.0).wind_covariance_east == posterior.wind_covariance_east
     assert first.step == posterior.step
     assert {item.buoy_id for item in first.buoys} == {"buoy_a"}
+
+
+def test_reported_position_compresses_the_latent_around_the_anchor() -> None:
+    radius = 10.0
+    latent = (30.0, 40.0)
+    norm = math.hypot(*latent)
+    scale = radius / math.sqrt(radius * radius + norm * norm)
+    expected = (100.0 + scale * latent[0], -20.0 + scale * latent[1])
+    assert reported_buoy_xy(100.0, -20.0, latent, radius) == pytest.approx(expected)
+    assert expected[0] != pytest.approx(130.0)
+
+
+def test_default_mission_wind_reaches_the_next_decision_clock() -> None:
+    loaded = load_mission_scenario(ROOT / "configs" / "scenarios" / "mission_debug.yaml")
+    env = PhasedMissionEnv(loaded)
+    env.reset(seed=0)
+    sensed = env.step(
+        mission_helpers.actions(
+            mission_helpers.stay("uav_0", task="pkt_a", sense=SenseRequest.WIND),
+            mission_helpers.stay("uav_1"),
+        )
+    )
+    model = SpatiotemporalBeliefMap(MapPrior.from_mission(loaded))
+    updated = model.update(model.initial_belief(), sensed.observations)
+    cell = next(item for item in updated.wind if item.cell == GridCoord(0, 0))
+    assert updated.time_s == pytest.approx(10.0)
+    assert cell.estimate.mean == pytest.approx((0.0, 0.0))
+    assert cell.estimate.covariance[0] == pytest.approx(0.0)
+    assert cell.estimate.covariance[3] == pytest.approx(0.0)
+    assert cell.estimate.observed_at_time_s == pytest.approx(10.0)
+    clocked = model.predict(updated, to_step=1)
+    assert clocked.step == 1
+    assert clocked.time_s == pytest.approx(16.0)
+    assert clocked.wind[0].estimate.observed_at_time_s == pytest.approx(10.0)
+    with pytest.raises(MapUpdateError, match="non-negative"):
+        model.predict(updated, to_step=-1)
+    with pytest.raises(MapUpdateError, match="backwards"):
+        model.predict(clocked, to_step=0)
+    with pytest.raises(MapUpdateError, match="deterministic measurement disagrees"):
+        model.update(
+            model.initial_belief(),
+            _batch(_observation(observation_id="wind-conflict", time_s=10.0, value=(1.0, 0.0))),
+        )
+    delivered = env.step(mission_helpers.actions(mission_helpers.stay("uav_0", uploads=("pkt_a",)), mission_helpers.stay("uav_1")))
+    assert delivered.reward == 200.0
+    assert delivered.delivered_bits == 100
+    assert delivered.view.resources.step == 2
+
+
+def test_degenerate_radar_does_not_block_the_other_buoy() -> None:
+    motion = helpers.motion(
+        grid_rows=2,
+        grid_cols=2,
+        uavs=(("uav_0", GridCoord(0, 0)), ("uav_1", GridCoord(0, 1))),
+        shore_base_cell=GridCoord(1, 1),
+    )
+    world = mission_helpers.calm(
+        motion=motion,
+        sense_duration_s=2.0,
+        communicate_duration_s=4.0,
+        wind_sigma_mps=0.4,
+        buoys=(
+            helpers.buoy(
+                "under",
+                anchor_x_m=50.0,
+                anchor_y_m=-50.0,
+                radius_m=40.0,
+                sigma_m=0.0,
+                initial_latent_m=(30.0, 0.0),
+            ),
+            helpers.buoy(
+                "other",
+                anchor_x_m=150.0,
+                anchor_y_m=-50.0,
+                radius_m=10.0,
+                sigma_m=2.0,
+                initial_latent_m=(0.0, 0.0),
+            ),
+        ),
+    )
+    scenario = mission_helpers.mission_of(
+        world,
+        (mission_helpers.packet("pkt", buoy_id="other", deadline_step=5),),
+        wind_noise_mps=0.3,
+        radar_range_noise_m=0.5,
+        radar_azimuth_noise_rad=0.01,
+        radar_min_horizontal_m=1.0e-6,
+    )
+    env = PhasedMissionEnv(scenario)
+    env.reset(seed=0)
+    sensed = env.step(
+        mission_helpers.actions(
+            mission_helpers.stay("uav_0", sense=SenseRequest.RADAR),
+            mission_helpers.stay("uav_1"),
+        )
+    )
+    by_subject = {item.subject_id: item for item in sensed.observations.observations}
+    assert set(by_subject) == {"buoy:under", "buoy:other"}
+    model = SpatiotemporalBeliefMap(MapPrior.from_mission(scenario))
+    updated = model.update(model.initial_belief(), sensed.observations)
+    under = next(item for item in updated.buoys if item.buoy_id == "under")
+    other = next(item for item in updated.buoys if item.buoy_id == "other")
+    assert under.position.observed_at_time_s is None
+    assert under.position.mean == pytest.approx((0.0, 0.0))
+    assert other.position.observed_at_time_s == pytest.approx(10.0)
+    assert any(by_subject["buoy:under"].observation_id in note for note in updated.fusion_notes)
+    uav = (50.0, -50.0, 50.0)
+    anchor = (150.0, -50.0, 2.0)
+    delta_east = anchor[0] - uav[0]
+    delta_north = anchor[1] - uav[1]
+    slant = math.sqrt(delta_east**2 + delta_north**2 + (anchor[2] - uav[2]) ** 2)
+    azimuth = math.atan2(delta_east, delta_north)
+    horizontal_sq = delta_east**2 + delta_north**2
+    jacobian = np.array(
+        [
+            [delta_east / slant, delta_north / slant],
+            [delta_north / horizontal_sq, -delta_east / horizontal_sq],
+        ]
+    )
+    prior = 4.0 * np.eye(2)
+    measurement = np.array(by_subject["buoy:other"].value, dtype=float)
+    innovation = np.array(
+        [measurement[0] - slant, wrap_angle(float(measurement[1] - azimuth))]
+    )
+    variance = np.diag((0.25, 0.0001))
+    scale = jacobian @ prior @ jacobian.T + variance
+    gain = np.linalg.solve(scale, jacobian @ prior).T
+    assert other.position.mean == pytest.approx(gain @ innovation)
+    assert np.array(other.position.covariance).reshape(2, 2) == pytest.approx(
+        (np.eye(2) - gain @ jacobian) @ prior
+    )
+    posterior = assimilate_step(
+        model,
+        model.initial_belief(),
+        sensed.observations,
+        next_step=1,
+        next_time_s=16.0,
+    )
+    assert posterior.step == 1
+    assert posterior.time_s == pytest.approx(16.0)
+    assert next(item for item in posterior.buoys if item.buoy_id == "under").position.observed_at_time_s is None
+    assert next(item for item in posterior.buoys if item.buoy_id == "other").position.observed_at_time_s == pytest.approx(10.0)

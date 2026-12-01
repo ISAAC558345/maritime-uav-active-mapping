@@ -56,7 +56,12 @@ def update_component(
     if not math.isfinite(variance) or variance < 0.0 or not math.isfinite(innovation):
         raise MapUpdateError("measurement variance is not finite")
     column = covariance[:, index]
-    scale = float(column[index] + variance)
+    prior_variance = float(column[index])
+    if variance == 0.0 and prior_variance <= 1e-15:
+        if abs(innovation) <= 1e-8:
+            return mean.copy(), covariance.copy()
+        raise MapUpdateError("deterministic measurement disagrees")
+    scale = prior_variance + variance
     if not math.isfinite(scale) or scale <= 0.0:
         raise MapUpdateError("measurement covariance is singular")
     gain = column / scale
@@ -139,6 +144,10 @@ def ekf_update(
     )
     if not np.all(np.isfinite(innovation)) or not np.all(np.isfinite(variance)):
         raise MapUpdateError("measurement variance is not finite")
+    if np.all(np.abs(variance) <= 1e-15) and np.all(np.abs(covariance) <= 1e-15):
+        if np.all(np.abs(innovation) <= 1e-8):
+            return mean.copy(), covariance.copy()
+        raise MapUpdateError("deterministic measurement disagrees")
     scale = jacobian @ covariance @ jacobian.T + variance
     try:
         gain = np.linalg.solve(scale, jacobian @ covariance).T

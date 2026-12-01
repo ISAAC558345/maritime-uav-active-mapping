@@ -223,7 +223,12 @@ class LayerEstimate:
 
 @dataclass(frozen=True, slots=True)
 class BuoyBelief:
-    """EKF position posterior for one buoy. The anchor is known."""
+    """EKF posterior of one buoy's latent displacement. The anchor is known.
+
+    ``position.mean`` is the OU latent in metres. It is not a map coordinate.
+    The reported position is the anchor plus the radial compression of that
+    latent. A zero radius keeps the buoy on the anchor.
+    """
 
     buoy_id: str
     anchor: GridCoord
@@ -271,10 +276,12 @@ class LinkTruth:
 
 @dataclass(frozen=True, slots=True)
 class LinkBelief:
-    """Residual posterior for one direction, remote object, and UAV cell.
+    """Residual posterior in dB for one direction, remote object, and UAV cell.
 
-    ``endpoint.peer_id`` is ``cell:{row}:{col}``. An observation still names
-    the buoy and the observing vehicle in its own subject id.
+    ``estimate.mean`` is the residual, not an SNR. An SNR is the geometric
+    baseline plus this residual. ``endpoint.peer_id`` is ``cell:{row}:{col}``.
+    An observation still names the buoy and the observing vehicle in its own
+    subject id.
     """
 
     endpoint: LinkEndpoint
@@ -285,10 +292,11 @@ class LinkBelief:
 
 @dataclass(frozen=True, slots=True)
 class LinkFieldBelief:
-    """Joint residual posterior for one direction and one remote object.
+    """Joint residual posterior in dB for one direction and one remote object.
 
-    ``cells`` and the covariance use the scenario's row-major cell order.
-    Only a cell that is directly measured changes its observation time.
+    ``mean_db`` is the residual, not an SNR. ``cells`` and the covariance use
+    the scenario's row-major cell order. Only a cell that is directly measured
+    changes its observation time.
     """
 
     direction: str
@@ -390,6 +398,9 @@ class BeliefState:
     the last direct measurement of that record and may be earlier.
     ``wind_covariance_east`` and ``wind_covariance_north`` are the row-major
     joint covariances. Per-cell records store the matching marginal.
+    ``fusion_notes`` names observations that were skipped because their
+    geometry could not be linearised. A buoy mean is a latent displacement.
+    A link mean is a residual in dB.
     """
 
     information_class: ClassVar[str] = "map_posterior"
@@ -403,6 +414,7 @@ class BeliefState:
     wind_covariance_north: tuple[float, ...] = ()
     link_fields: tuple[LinkFieldBelief, ...] = ()
     observation_fingerprints: tuple[str, ...] = ()
+    fusion_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
