@@ -9,9 +9,14 @@ step. After those deliveries are recorded, other packets with
 Communication uses the channel at the physics substep that contains the
 configured subslot start. That read does not add an extra wind, buoy, or
 residual update. Packet length, a pilot, and action order do not change how
-many times the shared world advances. At the start of a communication
-substep the airspeed check runs before any slot in that substep opens, so a
-vehicle that is already outside the envelope does not spend buoy energy.
+many times the shared world advances. The physics knots stay on the
+configured grid. Each vehicle records the first time its airspeed exceeds
+the cap. A slot is then settled in the original order: an operation that
+starts at or after that time does not run, and one that already started
+spends only the airtime that occurred. The pilot request does not use the
+buoy radio. At the start of a communication substep the airspeed check runs
+before any slot in that substep opens, so a vehicle that is already outside
+the envelope does not spend buoy energy.
 
 Sense substeps include the configured sample offset, including the end of
 the window. The same knots are used whichever sensor the action requests.
@@ -26,11 +31,14 @@ device power are electrical loads, separate from that radio power.
 
 A finite airspeed above the cap fails that vehicle for the whole step. Its
 collections, uploads, and observations from this step are dropped, including
-a provisional shore receipt. Cache it still held at the start of the step is
-lost. A packet it tried to collect stays at the buoy. Energy already drawn is
-kept. The other vehicle finishes the same step. Numeric overflow and invalid
-geometry abort the trial and leave the committed state unchanged. The physical
-mode still rejects an envelope breach without committing.
+a transfer that had already finished and a provisional shore receipt. Cache
+it still held at the start of the step is lost. A packet it tried to collect
+stays at the buoy. Energy that had already been drawn is kept, including a
+reply or upload cut off by the breach. Energy for an operation that had not
+started is not drawn. The other vehicle finishes the same step. Numeric
+overflow and invalid geometry abort the trial and leave the committed state
+unchanged. The physical mode still rejects an envelope breach without
+committing.
 """
 
 from __future__ import annotations
@@ -534,8 +542,15 @@ def _execute(env: PhasedMissionEnv, action: JointAction, trial: _Trial, step_ind
     events: list[CommEvent] = []
     links: list[LinkDiagnostic] = []
     before_buoy = dict(trial.buoy_energy)
-    _fly(env, trial, motions, "move", buckets, sensor, comm, failed, failure_infos, by_action, step_index, observations)
-    _fly(env, trial, motions, "sense", buckets, sensor, comm, failed, failure_infos, by_action, step_index, observations)
+    failed_at: dict[str, float] = {}
+    _fly(
+        env, trial, motions, "move", buckets, sensor, comm, failed, failed_at,
+        failure_infos, by_action, step_index, observations,
+    )
+    _fly(
+        env, trial, motions, "sense", buckets, sensor, comm, failed, failed_at,
+        failure_infos, by_action, step_index, observations,
+    )
     _communicate(
         env,
         trial,
@@ -546,6 +561,7 @@ def _execute(env: PhasedMissionEnv, action: JointAction, trial: _Trial, step_ind
         comm,
         rf,
         failed,
+        failed_at,
         failure_infos,
         observations,
         events,
@@ -588,6 +604,18 @@ def _execute(env: PhasedMissionEnv, action: JointAction, trial: _Trial, step_ind
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _OpenedSlot:
+    """A communication slot whose channel was read, before energy is settled."""
+
+    uav_id: str
+    start_s: float
+    duration_s: float
+    asks: tuple[TransferAsk, ...]
+    sample_s: float
+    motion: ResolvedMotion
+
+
 def _fly(
     env: PhasedMissionEnv,
     trial: _Trial,
@@ -597,6 +625,7 @@ def _fly(
     sensor: dict[str, float],
     comm: dict[str, float],
     failed: dict[str, str],
+    failed_at: dict[str, float],
     failure_infos: list[FailureInfo],
     by_action: dict[str, UAVAction],
     step_index: int,
@@ -642,6 +671,7 @@ def _fly(
             sensor,
             by_action,
             failed,
+            failed_at,
             failure_infos,
             step_index,
         )
@@ -658,6 +688,7 @@ def _communicate(
     comm: dict[str, float],
     rf: dict[str, float],
     failed: dict[str, str],
+    failed_at: dict[str, float],
     failure_infos: list[FailureInfo],
     observations: list[Observation],
     events: list[CommEvent],
@@ -671,46 +702,51 @@ def _communicate(
         starts.append((cursor, slot))
         cursor += slot.duration_s
     opened: set[str] = set()
+    scheduled: list[_OpenedSlot] = []
     pieces = substep_durations(env.physical.communicate_duration_s, env.physical.max_physics_dt_s)
     if not pieces:
-        _open_slots(
-            env, trial, motions, by_action, starts, opened, comm, rf, failed,
-            observations, events, links, step_index, comm_start, 0.0,
+        _capture_slots(
+            env, trial, motions, by_action, starts, opened, scheduled, failed,
+            links, comm_start, 0.0,
         )
-        return
-    for index, dt_s in enumerate(pieces):
-        blocked = _preview_failures(
-            env, trial, motions, "communicate", index, len(pieces), failed
-        )
-        _open_slots(
-            env, trial, motions, by_action, starts, opened, comm, rf, failed,
-            observations, events, links, step_index, trial.world.time_s, dt_s,
-            blocked,
-        )
-        _substep(
-            env, trial, motions, "communicate", index, len(pieces), dt_s,
-            buckets, sensor, by_action, failed, failure_infos, step_index,
-        )
+    else:
+        for index, dt_s in enumerate(pieces):
+            blocked = _preview_failures(
+                env, trial, motions, "communicate", index, len(pieces), failed
+            )
+            _capture_slots(
+                env, trial, motions, by_action, starts, opened, scheduled, failed,
+                links, trial.world.time_s, dt_s, blocked,
+            )
+            _substep(
+                env, trial, motions, "communicate", index, len(pieces), dt_s,
+                buckets, sensor, by_action, failed, failed_at, failure_infos, step_index,
+            )
+    _settle_slots(
+        env, trial, scheduled, failed_at, comm, rf, observations, events, step_index
+    )
 
 
-def _open_slots(
+def _capture_slots(
     env: PhasedMissionEnv,
     trial: _Trial,
     motions: tuple[ResolvedMotion, ...],
     by_action: dict[str, UAVAction],
     starts: list[tuple[float, object]],
     opened: set[str],
-    comm: dict[str, float],
-    rf: dict[str, float],
+    scheduled: list[_OpenedSlot],
     failed: dict[str, str],
-    observations: list[Observation],
-    events: list[CommEvent],
     links: list[LinkDiagnostic],
-    step_index: int,
     now: float,
     dt_s: float,
     blocked: set[str] | None = None,
 ) -> None:
+    """Read each slot's channel when its configured start is reached.
+
+    A vehicle that is already outside the envelope is marked opened and
+    skipped, so it does not sample a link or join the energy schedule.
+    """
+
     motions_by_id = {motion.uav_id: motion for motion in motions}
     refused = failed if blocked is None else failed.keys() | blocked
     horizon = now + dt_s if dt_s > 0.0 else now + 1e-12
@@ -720,18 +756,51 @@ def _open_slots(
         opened.add(slot.uav_id)
         if slot.uav_id in refused or slot.uav_id not in motions_by_id:
             continue
-        comm[slot.uav_id] += env.mission.comm_device_power_w * slot.duration_s
+        motion = motions_by_id[slot.uav_id]
+        scheduled.append(
+            _OpenedSlot(
+                uav_id=slot.uav_id,
+                start_s=start,
+                duration_s=slot.duration_s,
+                asks=_asks(env, trial, motion, by_action[slot.uav_id], links),
+                sample_s=now,
+                motion=motion,
+            )
+        )
+
+
+def _settle_slots(
+    env: PhasedMissionEnv,
+    trial: _Trial,
+    scheduled: list[_OpenedSlot],
+    failed_at: dict[str, float],
+    comm: dict[str, float],
+    rf: dict[str, float],
+    observations: list[Observation],
+    events: list[CommEvent],
+    step_index: int,
+) -> None:
+    """Charge shared buoy energy in slot order, clipped by each failure time."""
+
+    for slot in scheduled:
+        cutoff = failed_at.get(slot.uav_id)
+        if cutoff is not None and slot.start_s >= cutoff - 1e-12:
+            continue
+        ran = slot.duration_s
+        if cutoff is not None:
+            ran = min(slot.duration_s, max(0.0, cutoff - slot.start_s))
+        comm[slot.uav_id] += env.mission.comm_device_power_w * ran
         _require_finite(f"comm device energy:{slot.uav_id}", comm[slot.uav_id])
-        asks = _asks(env, trial, motions_by_id[slot.uav_id], by_action[slot.uav_id], links)
         outcomes, radio = plan_slot(
-            asks,
-            slot_start_s=start,
+            slot.asks,
+            slot_start_s=slot.start_s,
             slot_duration_s=slot.duration_s,
             control_summary_s=env.mission.control_summary_s,
             snr_threshold_db=env.mission.snr_threshold_db,
             buoy_tx_power_w=env.mission.buoy_tx_power_w,
             uav_rf_power_w=env.mission.uav_rf_power_w,
             buoy_energy_j=trial.buoy_energy,
+            cutoff_s=cutoff,
         )
         rf[slot.uav_id] += radio
         _require_finite(f"rf energy:{slot.uav_id}", rf[slot.uav_id])
@@ -739,8 +808,8 @@ def _open_slots(
             events.append(_event(slot.uav_id, outcome))
             if outcome.kind == "pilot" and outcome.result == RESULT_SUCCESS:
                 _pilot_observation(
-                    env, trial, slot.uav_id, motions_by_id[slot.uav_id], outcome,
-                    observations, step_index, now,
+                    env, trial, slot.uav_id, slot.motion, outcome,
+                    observations, step_index, slot.sample_s,
                 )
 
 
@@ -756,6 +825,7 @@ def _substep(
     sensor: dict[str, float],
     by_action: dict[str, UAVAction],
     failed: dict[str, str],
+    failed_at: dict[str, float],
     failure_infos: list[FailureInfo],
     step_index: int,
 ) -> None:
@@ -781,6 +851,7 @@ def _substep(
             _require_finite(f"sensor energy:{motion.uav_id}", sensor[motion.uav_id])
         if speed > env.physical.max_airspeed_mps:
             failed[motion.uav_id] = phase
+            failed_at.setdefault(motion.uav_id, trial.world.time_s)
             failure_infos.append(
                 FailureInfo(
                     kind=FailureKind.FLIGHT_FAILURE,
