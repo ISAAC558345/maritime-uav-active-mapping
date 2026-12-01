@@ -6,7 +6,7 @@ Repository: `maritime-uav-active-mapping`. Python package: `maritime_uav`.
 
 ## Status
 
-**Grid motion, the physical model, phased sensing and delivery, the shared probabilistic map, route demand, an explicit branch world model, a paired active-refresh check, and a finite-budget particle search are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. The map keeps one posterior for both vehicles: a spatiotemporal Kalman filter for wind and link residuals, and an EKF for each buoy. Route demand names which future task will use which layer in which cell. It is not a cell-visit reward. A search branch replays that same mission transition without the live environment. It can also be opened from the current posterior and an explicit buoy-energy hypothesis. One closed scenario compares a direct delivery, the same detour after a new pilot is fused, and that detour with the pilot withheld from the decision. The search reads the public posterior and an explicit buoy-energy hypothesis. It does not assess mission risk. Learning is not implemented.
+**Grid motion, the physical model, phased sensing and delivery, the shared probabilistic map, route demand, an explicit branch world model, a paired active-refresh check, and a finite-budget particle search are implemented.** Two UAVs can reset and take simultaneous four-connected steps. The physical mode advances a shared clock, wind, buoy positions, propulsion energy, a local airspeed check, and directed buoy-to-UAV and UAV-to-shore links. Mission mode adds timestamped wind, radar, and pilot measurements, buoy collection, UAV cache, and shore delivery. Reward counts importance-weighted bits that arrive complete and on time. The map keeps one posterior for both vehicles: a spatiotemporal Kalman filter for wind and link residuals, and an EKF for each buoy. Route demand names which future task will use which layer in which cell. It is not a cell-visit reward. A search branch replays that same mission transition without the live environment. It can also be opened from the current posterior and an explicit buoy-energy hypothesis. One closed scenario compares a direct delivery, the same detour after a new pilot is fused, and that detour with the pilot withheld from the decision. A second, hand-sized scenario makes a cached packet and an uncertain buoy packet compete for one service slot. On that setting the fused detour delivers the buoy packet and the masked detour delivers nothing. The first scenario still shows no extra on-time delivery. The search reads the public posterior and an explicit buoy-energy hypothesis. It does not assess mission risk. Learning is not implemented.
 
 Public repository: https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -24,7 +24,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-On Python 3.13.5 this tree reported `128 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
+On Python 3.13.5 this tree reported `132 passed`. `scripts/run_motion_check.py` reads `configs/scenarios/motion_debug.yaml`. `scripts/run_physical_check.py` reads `configs/scenarios/physical_debug.yaml` with seed 0. `scripts/run_mission_check.py` reads `configs/scenarios/mission_debug.yaml`, collects `pkt_a` on step 0, and delivers it on step 1 for reward `200` and `100` raw bits. Those three write under `outputs/`, which is gitignored, and none opens a window. Repeating the physical script produced the same text, and the mission script's two internal runs matched. `scripts/run_active_refresh.py` reads `configs/scenarios/active_refresh.yaml` and prints the paired comparison. It does not write a file and it is not a paper result.
 
 ## Motion rules
 
@@ -127,7 +127,7 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/mapping/` | GP–Kalman wind and links, EKF buoy positions. |
 | `src/maritime_uav/demand/` | Explicit route-and-history demand. The forecast is not a visit bonus. |
 | `src/maritime_uav/world_models/` | Isolated mission rollouts from the scenario or an aligned posterior, and observation likelihood. |
-| `src/maritime_uav/experiments/` | The paired active-refresh comparison. It is not a belief-search solver. |
+| `src/maritime_uav/experiments/` | The paired active-refresh comparison and the hand-sized information-value comparison. Neither is a belief-search solver. |
 | `src/maritime_uav/planners/` | Finite-budget weighted particle search. It commits one joint action and does not assess risk. |
 | `src/maritime_uav/models/` | HGT encoder and MLP value head. Scaffold only. |
 | `src/maritime_uav/policies/` | PPO candidate proposals. Scaffold only. |
@@ -135,7 +135,7 @@ The labels are not row-major indices. Timing, reward, and open parameters are sp
 | `src/maritime_uav/runners/` | Belief cycle between committed steps. Training and evaluation are later. |
 | `src/maritime_uav/utils/` | Future identifiers, seeding, and config merging. |
 | `scripts/` | Headless motion, physical, mission, and active-refresh checks. |
-| `tests/` | Motion, physical, delivery, belief-map, demand, world-model, active-refresh, and particle-search tests. Learning and risk probability are not covered. |
+| `tests/` | Motion, physical, delivery, belief-map, demand, world-model, active-refresh, particle-search, and information-value tests. Learning and risk probability are not covered. |
 | `docs/` | Architecture, interfaces, assumptions, testing, references, and licensing. |
 
 `physics/` and `sensing/` are importable. `runners/` and `utils/` contain notes and are not importable packages yet.

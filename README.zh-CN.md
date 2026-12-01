@@ -8,7 +8,7 @@
 
 ## 当前状态
 
-**二维栅格运动、物理模型、分阶段感知和交付、共享概率地图、路线需求预测、显式分支世界模型、一组配对的主动刷新检查，以及有限预算的粒子搜索已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。路线需求标明未来哪项任务会在哪一步使用哪个格子的哪类信息。它不是进入格子的奖励。搜索分支重放同一套任务转移，不接触真实环境。它也可以从当前后验和显式给出的浮标能量假设开始。一个封闭场景比较直达交付、融合新导频之后的绕路，以及飞过同一路径但决策不使用该导频的绕路。搜索读取公开后验和显式给出的浮标能量假设。它不评估任务风险。学习算法尚未实现。
+**二维栅格运动、物理模型、分阶段感知和交付、共享概率地图、路线需求预测、显式分支世界模型、一组配对的主动刷新检查，以及有限预算的粒子搜索已经实现。** 两架无人机可以重置并同步执行四邻接步。物理模式推进共同时钟、风场、浮标位置、推进能耗、局部空速检查，以及浮标到无人机和无人机到岸站的有向链路。任务模式增加带时间戳的风、雷达和导频测量，浮标采集、机上缓存和岸站交付。收益只统计完整且准时到岸的重要性加权比特。地图为两机维护一份后验：风场和链路残差使用时空 Kalman 滤波，每个浮标使用 EKF。路线需求标明未来哪项任务会在哪一步使用哪个格子的哪类信息。它不是进入格子的奖励。搜索分支重放同一套任务转移，不接触真实环境。它也可以从当前后验和显式给出的浮标能量假设开始。一个封闭场景比较直达交付、融合新导频之后的绕路，以及飞过同一路径但决策不使用该导频的绕路。另一个可手算的小场景让一份已经在缓存中的数据包，和一份链路成败未知的浮标数据包，竞争同一次服务机会。在这个设定里，融合导频的绕路交付浮标数据包，屏蔽导频的绕路没有交付。前一个场景仍然没有额外的准时交付。搜索读取公开后验和显式给出的浮标能量假设。它不评估任务风险。学习算法尚未实现。
 
 公开仓库：https://github.com/ISAAC558345/maritime-uav-active-mapping
 
@@ -26,7 +26,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python scripts\run_active_refresh.py
 ```
 
-在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `128 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
+在 Python 3.13.5 上，当前代码的 `pytest -q` 结果是 `132 passed`。`scripts/run_motion_check.py` 读取 `configs/scenarios/motion_debug.yaml`。`scripts/run_physical_check.py` 读取 `configs/scenarios/physical_debug.yaml`，种子为 0。`scripts/run_mission_check.py` 读取 `configs/scenarios/mission_debug.yaml`：第 0 步采集 `pkt_a`，第 1 步交付，收益为 `200`，原始比特为 `100`。这三个脚本都把文本写入不进入 Git 的 `outputs/`，并且都不打开窗口。物理检查连续运行两次，输出一致；任务检查在同一次进程里运行两遍，结果一致。`scripts/run_active_refresh.py` 读取 `configs/scenarios/active_refresh.yaml` 并打印配对比较。它不写文件，也不是论文结果。
 
 ## 运动规则
 
@@ -129,7 +129,7 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/mapping/` | 风场和链路的 GP–Kalman，浮标位置的 EKF。 |
 | `src/maritime_uav/demand/` | 由路线和到达次数显式计算的信息需求。该预测不是访问奖励。 |
 | `src/maritime_uav/world_models/` | 从场景初值或对齐后验开始的独立任务推演，以及观测似然。 |
-| `src/maritime_uav/experiments/` | 配对的主动刷新比较。它不是信念搜索求解器。 |
+| `src/maritime_uav/experiments/` | 配对的主动刷新比较，以及可手算的信息价值比较。两者都不是信念搜索求解器。 |
 | `src/maritime_uav/planners/` | 有限预算的加权粒子搜索。它提交一个联合动作，不评估风险。 |
 | `src/maritime_uav/models/` | HGT 编码器与 MLP 价值头。目前只有骨架。 |
 | `src/maritime_uav/policies/` | PPO 候选策略。目前只有骨架。 |
@@ -137,7 +137,7 @@ py -3.13 -m venv .venv
 | `src/maritime_uav/runners/` | 已提交步之间的信念更新。训练和评估仍在后面。 |
 | `src/maritime_uav/utils/` | 未来的编号、随机种子和配置合并。 |
 | `scripts/` | 无界面的运动、物理、任务和主动刷新检查。 |
-| `tests/` | 运动、物理、任务交付、概率地图、需求预测、世界模型、主动刷新和粒子搜索测试。学习和风险概率尚未测试。 |
+| `tests/` | 运动、物理、任务交付、概率地图、需求预测、世界模型、主动刷新、粒子搜索和信息价值测试。学习和风险概率尚未测试。 |
 | `docs/` | 架构、接口、假设、测试、参考资料和许可。 |
 
 `physics/` 和 `sensing/` 可以导入。`runners/` 和 `utils/` 目前只有说明，还不是可导入的包。
