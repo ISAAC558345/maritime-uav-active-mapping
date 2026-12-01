@@ -114,6 +114,14 @@ The control changes those deadlines to 3 for `pkt_a` and 1 for `pkt_b`. The same
 
 On `mission_debug.yaml`, `pkt_a` is 100 bits at importance 2, so one on-time shore delivery is worth 200. With depth 2 and discount 1, the checked search returns the collection rather than the stay. A one-step branch that stays first does not deliver inside that depth. The live mission snapshot is unchanged, and the risk object stays `not_assessed`. The budget numbers in the test are a check setting, not an identified solver configuration and not a paper result.
 
+## Information-value check
+
+The hand scenario is built in `experiments/information_value.py`. It is a simulation setting, not a measured sea state and not a paper result. The grid is 2 by 3. `uav_0` starts on `(0,0)`, which is also the shore cell. `uav_1` starts on `(1,2)` and stays. `pkt_sure` is 100 bits at importance 1, already in `uav_0`'s cache, with deadline 0. `pkt_rich` is 100 bits at importance 4 at `buoy_rich`, whose anchor is cell `(0,1)`, with deadline 3. Every group runs for 4 steps, and neither packet is removed from a group. The buoy-to-UAV residual scale is 20 dB and its time scale is one million seconds. Pilot noise and the wind scale are 0. The SNR gate is the zero-residual buoy SNR at `(0,1)` plus 1.5 dB. The zero-residual shore SNR at `(0,0)` stays above that gate, so an upload from the home cell does not depend on the unknown buoy residual. Seed 4 puts the live residual and the fused decision draw above the margin, and the masked decision draw below it.
+
+The direct group uploads `pkt_sure` on step 0 and receives `100 * 1`. Both detours spend step 0 flying to `(0,1)` and piloting `buoy_rich`, so the cached packet expires. At step 1 they call the same decision function. It opens one branch with `Random(0)`, the configured initial buoy energy, and hypothesis `configured_initial`. The fused belief collects `pkt_rich`, returns to `(0,0)`, and uploads it on step 3 for `100 * 4`. The masked belief does not collect, so that group delivers nothing. Both detours pay the 0.200 J pilot. The delivery differences are 400 and 300. No cell visit is added to the reward. Mission risk stays `not_assessed`.
+
+`configs/scenarios/active_refresh.yaml` remains the comparison with no extra on-time bits. On seed 25 the direct group and the fused detour both deliver 200 bits for reward 400. The masked detour delivers 100 bits for reward 100. The public-prior sums remain 1200 and 600, so the opening choice remains `direct`.
+
 ## Risk
 
 The mission-risk budget starts from the confirmed limit 0.01. How an action consumes that budget is not specified yet, so the guard does not invent a consumption table. The survivor-conditional threshold has no numeric value. Until it is set, that constraint is `not_configured` rather than silently disabled or replaced by the mission limit.
