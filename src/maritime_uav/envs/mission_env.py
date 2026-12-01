@@ -329,7 +329,10 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
 
     def _view(self) -> DecisionView:
         view = super()._view()
-        return replace(view, resources=replace(view.resources, packets=self._packets))
+        resources = replace(view.resources, packets=self._packets)
+        if self.mission.candidate_routes:
+            resources = replace(resources, routes=self.mission.candidate_routes)
+        return replace(view, resources=resources)
 
     def _active_ids(self) -> tuple[str, ...]:
         return tuple(uav.uav_id for uav in self._uavs if uav.mode == UAVMode.ON_MISSION)

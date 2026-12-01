@@ -26,6 +26,7 @@ from maritime_uav.core.types import (
     TaskRoute,
     UAVAction,
     UAVMode,
+    UAVState,
     VisitCount,
 )
 from maritime_uav.demand import DemandForecastError, RouteDemandPredictor
@@ -37,6 +38,7 @@ from maritime_uav.envs import (
     PhasedMissionEnv,
     PhysicalEnvelopeError,
     PhysicalMaritimeEnv,
+    load_mission_scenario,
 )
 
 
@@ -52,12 +54,13 @@ def _load(name: str, filename: str) -> object:
 helpers = _load("demand_physical_helpers", "test_physical_model.py")
 mission = _load("demand_mission_helpers", "test_mission_delivery.py")
 
-DIRECT = (GridCoord(0, 0), GridCoord(0, 1), GridCoord(0, 2))
+DIRECT = (GridCoord(0, 0), GridCoord(0, 1), GridCoord(0, 2), GridCoord(0, 2))
 DETOUR = (
     GridCoord(0, 0),
     GridCoord(1, 0),
     GridCoord(1, 1),
     GridCoord(1, 2),
+    GridCoord(0, 2),
     GridCoord(0, 2),
 )
 SHARE = 0.5
@@ -72,6 +75,8 @@ def candidate(route_id: str, cells: tuple[GridCoord, ...], **overrides: object) 
         "collect_cell": GridCoord(0, 2),
         "upload_cell": GridCoord(0, 2),
         "buoy_id": "buoy_a",
+        "collect_index": 2 if cells is DIRECT else 4,
+        "upload_index": 3 if cells is DIRECT else 5,
     }
     values.update(overrides)
     return TaskRoute(route_id, cells, **values)  # type: ignore[arg-type]
@@ -79,7 +84,7 @@ def candidate(route_id: str, cells: tuple[GridCoord, ...], **overrides: object) 
 
 def packet(
     location: PacketLocation = PacketLocation.AT_BUOY,
-    deadline: int = 5,
+    deadline: int = 6,
 ) -> DataPacket:
     if location is PacketLocation.AT_BUOY:
         holder = "buoy_a"
@@ -94,8 +99,13 @@ def resources(
     routes: tuple[TaskRoute, ...],
     visits: tuple[VisitCount, ...] | None,
     packets: tuple[DataPacket, ...] = (packet(),),
+    *,
+    step: int = 0,
+    uavs: tuple[UAVState, ...] | None = None,
 ) -> TaskResourceState:
-    return TaskResourceState(0, (), packets, routes, visits)
+    if uavs is None:
+        uavs = (UAVState("uav_0", GridCoord(0, 0), 1.0, (), UAVMode.ON_MISSION),)
+    return TaskResourceState(step, uavs, packets, routes, visits)
 
 
 def belief(step: int = 0) -> BeliefState:
@@ -108,9 +118,14 @@ def predict(
     packets: tuple[DataPacket, ...] = (packet(),),
     *,
     step: int = 0,
+    belief_step: int = 0,
+    uavs: tuple[UAVState, ...] | None = None,
 ) -> tuple:
     predictor = RouteDemandPredictor(route_weight=1.0, history_weight=0.25)
-    return predictor.predict(belief(step), resources(routes, visits, packets))
+    return predictor.predict(
+        belief(belief_step),
+        resources(routes, visits, packets, step=step, uavs=uavs),
+    )
 
 
 def use(route_id: str, step: int, layer: MapLayerKind, subject: str, weight: float) -> DemandUse:
@@ -137,9 +152,9 @@ def both_routes() -> tuple[TaskRoute, TaskRoute]:
 
 
 def test_both_routes_explain_the_cell_step_and_layer() -> None:
-    # Direct uses steps 1, 2, 3. Detour uses steps 1, 2, 3, 4, 5.
-    # Deadline 5 keeps both, so each route weight is 1/2. The detour's last
-    # step equals the deadline and remains valid.
+    # Direct collects at step 3 and uploads at step 4. Detour collects at
+    # step 5 and uploads at step 6. Deadline 6 keeps both, so each route
+    # weight is 1/2. The detour upload equals the deadline and remains valid.
     # Cell (0, 0) wind weights 0.5 + 0.5 = 1. History count 4 at weight 0.25
     # gives demand 1 + 1 = 2. A zero count is not a cell of its own.
     visits = (
@@ -148,7 +163,7 @@ def test_both_routes_explain_the_cell_step_and_layer() -> None:
         VisitCount(GridCoord(2, 2), 2),
     )
     forecast = predict(both_routes(), visits)
-    later = predict(both_routes(), visits, step=9)
+    later = predict(both_routes(), visits, belief_step=9)
     assert [item.cell for item in forecast] == [
         GridCoord(0, 0),
         GridCoord(0, 1),
@@ -179,17 +194,19 @@ def test_both_routes_explain_the_cell_step_and_layer() -> None:
     assert flyby.supporting_route_ids == ("direct",)
     assert flyby.uses == (wind("direct", 2, 0, 1),)
 
-    assert work.route_demand == 4.0
+    assert work.route_demand == 5.0
     assert work.history_demand == 0.0
-    assert work.demand == 4.0
+    assert work.demand == 5.0
     assert work.supporting_route_ids == ("detour", "direct")
     assert work.uses == (
         wind("direct", 3, 0, 2),
         *collect("direct", 3),
-        upload("direct", 3),
+        wind("direct", 4, 0, 2),
+        upload("direct", 4),
         wind("detour", 5, 0, 2),
         *collect("detour", 5),
-        upload("detour", 5),
+        wind("detour", 6, 0, 2),
+        upload("detour", 6),
     )
 
     assert side.uses == (wind("detour", 2, 1, 0),)
@@ -222,8 +239,8 @@ def test_duplicate_route_id_does_not_change_the_forecast() -> None:
         wind("direct", 1, 0, 0),
     )
     assert forecast[2].cell == GridCoord(0, 2)
-    assert forecast[2].route_demand == 4.0
-    assert forecast[2].demand == 4.0
+    assert forecast[2].route_demand == 5.0
+    assert forecast[2].demand == 5.0
 
 
 def test_history_changes_only_the_history_term() -> None:
@@ -245,9 +262,9 @@ def test_history_changes_only_the_history_term() -> None:
 
 
 def test_deadline_keeps_the_direct_route_and_drops_the_detour() -> None:
-    # Direct's last step is 3. Detour's last step is 5. Deadline 3 drops only
-    # the detour, and the remaining route takes the whole task weight.
-    forecast = predict(both_routes(), (), (packet(deadline=3),))
+    # Direct uploads at step 4. Detour uploads at step 6. Deadline 5 drops
+    # only the detour, and the remaining route takes the whole task weight.
+    forecast = predict(both_routes(), (), (packet(deadline=5),))
     assert [item.cell for item in forecast] == [
         GridCoord(0, 0),
         GridCoord(0, 1),
@@ -257,12 +274,13 @@ def test_deadline_keeps_the_direct_route_and_drops_the_detour() -> None:
     assert forecast[0].demand == 1.0
     assert forecast[0].history_known is True
     assert forecast[0].uses == (wind("direct", 1, 0, 0, 1.0),)
-    assert forecast[2].route_demand == 4.0
-    assert forecast[2].demand == 4.0
+    assert forecast[2].route_demand == 5.0
+    assert forecast[2].demand == 5.0
     assert forecast[2].uses == (
         wind("direct", 3, 0, 2, 1.0),
         *collect("direct", 3, 1.0),
-        upload("direct", 3, 1.0),
+        wind("direct", 4, 0, 2, 1.0),
+        upload("direct", 4, 1.0),
     )
     assert all("detour" not in item.supporting_route_ids for item in forecast)
 
@@ -292,18 +310,47 @@ def test_missing_packet_drops_the_routes() -> None:
     assert predict(both_routes(), (), ()) == ()
 
 
-def test_open_cache_keeps_both_routes() -> None:
-    forecast = predict(
-        both_routes(),
-        (VisitCount(GridCoord(0, 0), 4),),
-        (packet(PacketLocation.IN_UAV_CACHE),),
+def test_cached_packet_stays_with_its_holder() -> None:
+    cached = packet(PacketLocation.IN_UAV_CACHE)
+    assert predict(both_routes(), (), (cached,)) == ()
+    holder = UAVState("uav_0", GridCoord(0, 0), 1.0, ("pkt",), UAVMode.ON_MISSION)
+    other = UAVState("uav_1", GridCoord(1, 2), 1.0, (), UAVMode.ON_MISSION)
+    own = candidate("direct", DIRECT, collect_cell=None, collect_index=None)
+    stolen = candidate(
+        "detour",
+        DETOUR,
+        uav_id="uav_1",
+        collect_cell=None,
+        collect_index=None,
     )
-    assert forecast[0].cell == GridCoord(0, 0)
+    forecast = predict((own, stolen), (), (cached,), uavs=(holder, other))
+    assert [item.cell for item in forecast] == [
+        GridCoord(0, 0),
+        GridCoord(0, 1),
+        GridCoord(0, 2),
+    ]
+    assert forecast[0].uses == (wind("direct", 1, 0, 0, 1.0),)
+    assert forecast[2].uses == (
+        wind("direct", 3, 0, 2, 1.0),
+        wind("direct", 4, 0, 2, 1.0),
+        upload("direct", 4, 1.0),
+    )
+    assert all(item.route_id == "direct" for record in forecast for item in record.uses)
+
+
+def test_decision_step_omits_events_that_already_passed() -> None:
+    holder = UAVState("uav_0", GridCoord(0, 2), 1.0, ("pkt",), UAVMode.ON_MISSION)
+    cached = packet(PacketLocation.IN_UAV_CACHE)
+    early = candidate("direct", DIRECT, collect_cell=None, collect_index=None)
+    later = candidate("detour", DETOUR, collect_cell=None, collect_index=None)
+    forecast = predict((early, later), (), (cached,), step=6, uavs=(holder,))
+    assert [item.cell for item in forecast] == [GridCoord(0, 2)]
+    assert forecast[0].route_demand == 2.0
     assert forecast[0].demand == 2.0
-    assert forecast[0].route_demand == 1.0
-    assert forecast[2].cell == GridCoord(0, 2)
-    assert forecast[2].route_demand == 4.0
-    assert any(item.route_id == "detour" for item in forecast[2].uses)
+    assert forecast[0].uses == (
+        wind("detour", 6, 0, 2, 1.0),
+        upload("detour", 6, 1.0),
+    )
 
 
 def test_missing_history_keeps_the_route_forecast() -> None:
@@ -361,6 +408,31 @@ def test_legacy_route_constructor_forecasts_wind_only() -> None:
     assert all(item.layer is MapLayerKind.WIND for record in forecast for item in record.uses)
 
 
+def test_mission_debug_candidate_names_every_service_layer() -> None:
+    scenario = load_mission_scenario(
+        Path(__file__).resolve().parents[1] / "configs" / "scenarios" / "mission_debug.yaml"
+    )
+    env = PhasedMissionEnv(scenario)
+    view = env.reset(seed=0)
+    forecast = RouteDemandPredictor(
+        grid_rows=scenario.physical.motion.grid_rows,
+        grid_cols=scenario.physical.motion.grid_cols,
+    ).predict(belief(), view.resources)
+    assert [item.cell for item in forecast] == [GridCoord(0, 0)]
+    record = forecast[0]
+    assert record.route_demand == 5.0
+    assert record.history_known is True
+    assert record.history_demand == 0.0
+    assert record.demand == 5.0
+    assert record.uses == (
+        DemandUse("pkt_a", "pkt_a_stay", 0, MapLayerKind.WIND, "cell:0:0", 1.0),
+        DemandUse("pkt_a", "pkt_a_stay", 0, MapLayerKind.BUOY_POSITION, "buoy:buoy_a", 1.0),
+        DemandUse("pkt_a", "pkt_a_stay", 0, MapLayerKind.LINK, "link:buoy_to_uav:buoy_a", 1.0),
+        DemandUse("pkt_a", "pkt_a_stay", 1, MapLayerKind.WIND, "cell:0:0", 1.0),
+        DemandUse("pkt_a", "pkt_a_stay", 1, MapLayerKind.LINK, "link:uav_to_shore:shore_base", 1.0),
+    )
+
+
 def test_rejected_routes_and_counts() -> None:
     predictor = RouteDemandPredictor(route_weight=1, history_weight=0)
     with pytest.raises(DemandForecastError, match="route_conflict:direct"):
@@ -371,7 +443,10 @@ def test_rejected_routes_and_counts() -> None:
     with pytest.raises(DemandForecastError, match="collect_cell_off_route:direct"):
         predictor.predict(
             belief(),
-            resources((candidate("direct", DIRECT, collect_cell=GridCoord(1, 1)),), ()),
+            resources(
+                (candidate("direct", DIRECT, collect_cell=GridCoord(1, 1), collect_index=None),),
+                (),
+            ),
         )
     with pytest.raises(DemandForecastError, match="invalid_start_step:direct"):
         predictor.predict(
@@ -388,6 +463,24 @@ def test_rejected_routes_and_counts() -> None:
                 (VisitCount(GridCoord(0, 0), 1), VisitCount(GridCoord(0, 0), 2)),
             ),
         )
+    with pytest.raises(DemandForecastError, match="upload_before_collection:direct"):
+        predictor.predict(
+            belief(),
+            resources((candidate("direct", DIRECT, upload_index=2),), ()),
+        )
+    with pytest.raises(DemandForecastError, match="ambiguous_collect_index:direct"):
+        predictor.predict(
+            belief(),
+            resources((candidate("direct", DIRECT, collect_index=None),), ()),
+        )
+    with pytest.raises(DemandForecastError, match="route_not_four_connected:jump"):
+        predictor.predict(
+            belief(),
+            resources((TaskRoute("jump", (GridCoord(0, 0), GridCoord(1, 1))),), ()),
+        )
+    bounded = RouteDemandPredictor(grid_rows=3, grid_cols=3, blocked_cells=(GridCoord(0, 1),))
+    with pytest.raises(DemandForecastError, match="blocked_cell:direct:0,1"):
+        bounded.predict(belief(), resources((candidate("direct", DIRECT),), ()))
     with pytest.raises(TypeError):
         predictor.predict(object(), resources((), ()))  # type: ignore[arg-type]
 

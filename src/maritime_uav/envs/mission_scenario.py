@@ -13,9 +13,10 @@ from typing import Any
 
 import yaml
 
-from maritime_uav.core.types import SHORE_BASE_ID, PacketLocation
-from maritime_uav.envs.errors import PhysicalConfigError
+from maritime_uav.core.types import SHORE_BASE_ID, GridCoord, PacketLocation, TaskRoute, is_legal_route
+from maritime_uav.envs.errors import MotionConfigError, PhysicalConfigError
 from maritime_uav.envs.physical_scenario import PhysicalScenario, _real, _scenario_from_document
+from maritime_uav.envs.scenario import _coord
 
 _LOCATIONS = {item.value: item for item in PacketLocation if item.value not in {"expired", "lost"}}
 
@@ -65,6 +66,7 @@ class MissionScenario:
     radar_max_slant_range_m: float
     radar_min_horizontal_m: float
     sample_offset_s: float
+    candidate_routes: tuple[TaskRoute, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.physical, PhysicalScenario):
@@ -177,6 +179,7 @@ def load_mission_scenario(path: str | Path) -> MissionScenario:
         radar_max_slant_range_m=_real(block, "mission.radar_max_slant_range_m", positive=True),
         radar_min_horizontal_m=_real(block, "mission.radar_min_horizontal_m", positive=True),
         sample_offset_s=_real(block, "mission.sample_offset_s", nonnegative=True),
+        candidate_routes=_candidate_routes(block, physical),
     )
 
 
@@ -260,3 +263,95 @@ def _nonnegative(path: str, value: float) -> None:
     _finite(path, value)
     if float(value) < 0.0:
         raise PhysicalConfigError(f"{path} must be non-negative")
+
+
+def _candidate_routes(block: dict[str, Any], physical: PhysicalScenario) -> tuple[TaskRoute, ...]:
+    raw_items = block.get("candidate_routes", [])
+    if raw_items is None:
+        return ()
+    if not isinstance(raw_items, list):
+        raise PhysicalConfigError("mission.candidate_routes must be a list")
+    motion = physical.motion
+    blocked = set(motion.blocked_cells)
+    parsed: list[TaskRoute] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw_items):
+        path = f"mission.candidate_routes[{index}]"
+        if not isinstance(item, dict):
+            raise PhysicalConfigError(f"{path} must be a mapping")
+        route_id = item.get("id")
+        if type(route_id) is not str or not route_id or route_id in seen:
+            raise PhysicalConfigError(f"{path}.id must be a unique non-empty string")
+        seen.add(route_id)
+        raw_cells = item.get("cells")
+        if not isinstance(raw_cells, list) or not raw_cells:
+            raise PhysicalConfigError(f"{path}.cells must be a non-empty list")
+        try:
+            cells = tuple(_coord(cell, f"{path}.cells[{cell_index}]") for cell_index, cell in enumerate(raw_cells))
+        except MotionConfigError as exc:
+            raise PhysicalConfigError(str(exc)) from exc
+        start = item.get("start_step", 0)
+        if type(start) is not int or isinstance(start, bool) or start < 0:
+            raise PhysicalConfigError(f"{path}.start_step must be a non-negative integer")
+        route = TaskRoute(
+            route_id,
+            cells,
+            task_id=_text(item.get("task_id", ""), f"{path}.task_id"),
+            packet_id=_optional_text(item.get("packet_id"), f"{path}.packet_id"),
+            uav_id=_optional_text(item.get("uav_id"), f"{path}.uav_id"),
+            start_step=start,
+            collect_cell=_optional_index_cell(cells, item.get("collect_index"), f"{path}.collect_index"),
+            upload_cell=_optional_index_cell(cells, item.get("upload_index"), f"{path}.upload_index"),
+            buoy_id=_optional_text(item.get("buoy_id"), f"{path}.buoy_id"),
+            collect_index=_optional_index(item.get("collect_index"), len(cells), f"{path}.collect_index"),
+            upload_index=_optional_index(item.get("upload_index"), len(cells), f"{path}.upload_index"),
+        )
+        if not is_legal_route(route.cells):
+            raise PhysicalConfigError(f"{path} is not four-connected")
+        for cell in route.cells:
+            if not (0 <= cell.row < motion.grid_rows and 0 <= cell.col < motion.grid_cols):
+                raise PhysicalConfigError(f"{path} leaves the grid at {cell.row},{cell.col}")
+            if cell in blocked:
+                raise PhysicalConfigError(f"{path} enters blocked cell {cell.row},{cell.col}")
+        if route.collect_index is not None and route.upload_index is not None:
+            if route.upload_index <= route.collect_index:
+                raise PhysicalConfigError(f"{path} uploads before its collection")
+        if route.uav_id is not None and route.uav_id not in motion.uav_ids:
+            raise PhysicalConfigError(f"{path}.uav_id is unknown")
+        if route.buoy_id is not None and route.buoy_id not in {buoy.buoy_id for buoy in physical.buoys}:
+            raise PhysicalConfigError(f"{path}.buoy_id is unknown")
+        parsed.append(route)
+    return tuple(parsed)
+
+
+def _text(value: object, path: str) -> str:
+    if type(value) is not str:
+        raise PhysicalConfigError(f"{path} must be a string")
+    return value
+
+
+def _optional_text(value: object, path: str) -> str | None:
+    if value is None:
+        return None
+    if type(value) is not str or not value:
+        raise PhysicalConfigError(f"{path} must be a non-empty string")
+    return value
+
+
+def _optional_index(value: object, length: int, path: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or isinstance(value, bool) or not 0 <= value < length:
+        raise PhysicalConfigError(f"{path} must be an index into cells")
+    return value
+
+
+def _optional_index_cell(
+    cells: tuple[GridCoord, ...],
+    value: object,
+    path: str,
+) -> GridCoord | None:
+    index = _optional_index(value, len(cells), path)
+    if index is None:
+        return None
+    return cells[index]

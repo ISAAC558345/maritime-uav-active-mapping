@@ -163,9 +163,10 @@ class TaskRoute:
 
     Routes are inputs to information-demand prediction. Visiting a cell on a
     route does not by itself add a reward. ``start_step`` is the decision
-    step at ``cells[0]``; later cells follow one step apart. ``collect_cell``
-    and ``upload_cell`` name where that task gathers and returns data. Several
-    routes may share one ``task_id``.
+    step at ``cells[0]``; later cells follow one step apart. ``collect_index``
+    and ``upload_index`` name the route positions of those service events.
+    A newly collected packet is uploaded on a later step. Several routes may
+    share one ``task_id``.
     """
 
     route_id: str
@@ -177,6 +178,8 @@ class TaskRoute:
     collect_cell: GridCoord | None = None
     upload_cell: GridCoord | None = None
     buoy_id: str | None = None
+    collect_index: int | None = None
+    upload_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
