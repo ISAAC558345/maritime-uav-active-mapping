@@ -1,0 +1,204 @@
+# E01-v1: Cross-UAV Measurement Reuse Experiment Configuration.
+# All non-literature parameters are explicit simulation settings for mechanism
+# validation, not calibrated sea-trial measurements. Existing debug scenarios
+# remain untouched.
+
+task_version: E01-v1
+experiment_id: E01
+description: >-
+  Paired two-UAV prediction evaluation testing whether UAV-0's radar and pilot
+  observations at position A reduce UAV-1's link SNR, link residual, and buoy
+  position prediction errors at position B after a fixed time lag.
+
+seeds:
+  start: 0
+  count: 100
+
+bootstrap:
+  resamples: 10000
+  confidence_level: 0.95
+  seed: 202601
+
+evaluation:
+  target_buoy_id: buoy_target
+  distractor_buoy_id: buoy_other
+  observer_uav_id: uav_0
+  consumer_uav_id: uav_1
+  measure_cell: {row: 2, col: 1}
+  observer_exit_move: north
+  measure_step: 0
+  use_step: 1
+  use_time_s: 30.0
+  shared_delivery_time_s: 16.0
+  delayed_delivery_time_s: 32.0
+  # All four evaluation cells lie on the exact 500.0 m horizontal circle around
+  # buoy_target's anchor at cell (5, 5), keeping buoy-to-UAV nominal geometry
+  # (500.0 m horizontal, 502.30 m slant) identical across distance conditions.
+  distances:
+    - id: same_point
+      label: 同点异时 (0 m)
+      eval_cell: {row: 2, col: 1}
+      uav1_start_cell: {row: 2, col: 0}
+      uav1_step1_move: east
+    - id: near
+      label: 近点 (141.4 m)
+      eval_cell: {row: 1, col: 2}
+      uav1_start_cell: {row: 0, col: 2}
+      uav1_step1_move: south
+    - id: medium
+      label: 中距 (316.2 m)
+      eval_cell: {row: 5, col: 0}
+      uav1_start_cell: {row: 4, col: 0}
+      uav1_step1_move: south
+    - id: far
+      label: 远点 (600.0 m)
+      eval_cell: {row: 8, col: 1}
+      uav1_start_cell: {row: 7, col: 1}
+      uav1_step1_move: south
+  # Generator configuration (true_residual_length_m) and estimator configuration
+  # (map_residual_length_m) are explicitly separated to test spatial mismatch.
+  regimes:
+    - id: matched
+      label: 主实验（相关长度匹配）
+      delivery_mode: on_time
+      true_residual_length_m: 200.0
+      map_residual_length_m: 200.0
+    - id: delayed_control
+      label: 负对照（消息迟到）
+      delivery_mode: delayed
+      true_residual_length_m: 200.0
+      map_residual_length_m: 200.0
+    - id: mismatch_short
+      label: 空间失配对照（真实更短 80 m vs 估计 200 m）
+      delivery_mode: on_time
+      true_residual_length_m: 80.0
+      map_residual_length_m: 200.0
+    - id: mismatch_long
+      label: 空间失配对照（真实更长 400 m vs 估计 200 m）
+      delivery_mode: on_time
+      true_residual_length_m: 400.0
+      map_residual_length_m: 200.0
+
+base_scenario:
+  mode: mission
+  stage: e01_cross_uav_reuse
+  debug_suggestion: false
+  research_result: true
+  placement: post_takeoff_motion_snapshot
+  battery_placeholder_meaning: >-
+    Opaque stage-1 resource token copied unchanged. It is not watt-hours,
+    state of charge, or a consumed physical quantity.
+  scenario:
+    name: e01_cross_uav_reuse
+    grid_rows: 11
+    grid_cols: 11
+    max_motion_steps: 4
+    seed: 0
+    battery_placeholder: 1.0
+    shore_base_cell: {row: 0, col: 0}
+    blocked_cells: []
+    uavs:
+      - {id: uav_0, row: 2, col: 1}
+      - {id: uav_1, row: 2, col: 0}
+    direct_route: [[0, 0], [0, 1], [0, 2]]
+    refresh_route: [[0, 0], [1, 0], [1, 1], [1, 2], [0, 2]]
+  physics:
+    space:
+      cell_size_m: 100.0
+      origin_x_m: 0.0
+      origin_y_m: 0.0
+      altitude_m: 50.0
+      shore_antenna_height_m: 15.0
+      buoy_antenna_height_m: 2.0
+    timing:
+      ground_speed_mps: 10.0
+      sense_duration_s: 2.0
+      communicate_duration_s: 4.0
+      max_physics_dt_s: 1.0
+    limits:
+      max_airspeed_mps: 30.0
+    wind:
+      mean_east_mps: 0.0
+      mean_north_mps: 0.0
+      sigma_mps: 0.5
+      length_m: 200.0
+      tau_s: 30.0
+    buoys:
+      radius_m: 15.0
+      sigma_m: 6.0
+      tau_s: 60.0
+      items:
+        - {id: buoy_target, anchor_cell: {row: 5, col: 5}}
+        - {id: buoy_other, anchor_cell: {row: 9, col: 9}}
+    propulsion:
+      source: zeng_table_i_rounded_area
+      weight_n: 100.0
+      profile_drag_coefficient: 0.012
+      induced_correction: 0.1
+      air_density_kgpm3: 1.225
+      rotor_disk_area_m2: 0.79
+      solidity: 0.05
+      tip_speed_mps: 200.0
+      fuselage_drag_ratio: 0.3
+    links:
+      min_distance_m: 1.0
+      max_distance_m: 100000.0
+      buoy_to_uav:
+        frequency_hz: 2.4e+9
+        bandwidth_hz: 1.0e+6
+        tx_power_dbm: 20.0
+        tx_gain_dbi: 2.0
+        rx_gain_dbi: 8.0
+        noise_figure_db: 5.0
+        temperature_k: 290.0
+        beta_rad: 0.5
+        attenuation_max_db: 20.0
+        other_loss_db: 35.0
+        residual_sigma_db: 4.0
+        residual_length_m: 200.0
+        residual_tau_s: 60.0
+      uav_to_shore:
+        frequency_hz: 2.4e+9
+        bandwidth_hz: 1.0e+6
+        tx_power_dbm: 23.0
+        tx_gain_dbi: 8.0
+        rx_gain_dbi: 8.0
+        noise_figure_db: 5.0
+        temperature_k: 290.0
+        beta_rad: 0.5
+        attenuation_max_db: 20.0
+        other_loss_db: 0.0
+        residual_sigma_db: 0.0
+        residual_length_m: 200.0
+        residual_tau_s: 30.0
+    risk:
+      mission_risk_limit: 0.01
+      survivor_conditional_risk_limit: null
+  mission:
+    bit_rate_bps: 100.0
+    snr_threshold_db: 0.0
+    pilot_request_s: 0.2
+    pilot_response_s: 0.2
+    control_summary_s: 0.2
+    sensor_power_w: 5.0
+    comm_device_power_w: 4.0
+    uav_rf_power_w: 2.0
+    buoy_tx_power_w: 1.0
+    buoy_energy_j: 10000.0
+    wind_noise_mps: 0.3
+    radar_range_noise_m: 1.5
+    radar_azimuth_noise_rad: 0.005
+    pilot_noise_db: 1.0
+    radar_max_slant_range_m: 650.0
+    radar_min_horizontal_m: 1.0e-6
+    sample_offset_s: 0.0
+    slots:
+      - {uav_id: uav_0, duration_s: 2.0}
+      - {uav_id: uav_1, duration_s: 2.0}
+    packets:
+      - id: pkt_target
+        buoy_id: buoy_target
+        size_bits: 100
+        importance: 1.0
+        deadline_step: 4
+    candidate_routes: []
