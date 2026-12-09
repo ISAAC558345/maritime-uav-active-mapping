@@ -10,16 +10,36 @@ from maritime_uav.experiments.e01_cross_uav_reuse import (
     predict_from_public_history,
     run_e01,
 )
+from maritime_uav.experiments.e02_time_aging import (
+    E02Config,
+    E02RunResult,
+    audit_delayed_control,
+    compare_e02_runs,
+    evaluate_e02_trajectory,
+    load_e02_config,
+    paired_decay_comparison,
+    run_e02,
+    verify_against_e01_paired_csv,
+)
 from maritime_uav.experiments.information_value import run_information_study
 
 __all__ = [
     "E01Config",
     "E01RunResult",
+    "E02Config",
+    "E02RunResult",
+    "audit_delayed_control",
     "compare_e01_runs",
+    "compare_e02_runs",
+    "evaluate_e02_trajectory",
     "evaluate_paired_case",
     "load_e01_config",
+    "load_e02_config",
+    "paired_decay_comparison",
     "predict_from_public_history",
     "run_e01",
+    "run_e02",
     "run_information_study",
     "run_study",
+    "verify_against_e01_paired_csv",
 ]
