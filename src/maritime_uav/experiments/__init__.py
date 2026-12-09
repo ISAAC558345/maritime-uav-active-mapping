@@ -33,6 +33,16 @@ from maritime_uav.experiments.e03_grid_scale import (
     run_e03,
     verify_100m_against_e01,
 )
+from maritime_uav.experiments.e04_same_frame_alignment import (
+    E04Config,
+    E04RunResult,
+    compare_e04_runs,
+    compute_anchor_pointing_loss_upper_bound,
+    decide_alignment_from_public_radar,
+    evaluate_e04_case,
+    load_e04_config,
+    run_e04,
+)
 from maritime_uav.experiments.information_value import run_information_study
 
 __all__ = [
@@ -42,6 +52,8 @@ __all__ = [
     "E02RunResult",
     "E03Config",
     "E03RunResult",
+    "E04Config",
+    "E04RunResult",
     "StorageGridSpec",
     "audit_50m_100m_equivalence",
     "audit_cross_grid_invariance",
@@ -50,16 +62,22 @@ __all__ = [
     "compare_e01_runs",
     "compare_e02_runs",
     "compare_e03_runs",
+    "compare_e04_runs",
+    "compute_anchor_pointing_loss_upper_bound",
+    "decide_alignment_from_public_radar",
     "evaluate_e02_trajectory",
+    "evaluate_e04_case",
     "evaluate_paired_case",
     "load_e01_config",
     "load_e02_config",
     "load_e03_config",
+    "load_e04_config",
     "paired_decay_comparison",
     "predict_from_public_history",
     "run_e01",
     "run_e02",
     "run_e03",
+    "run_e04",
     "run_information_study",
     "run_study",
     "verify_100m_against_e01",
