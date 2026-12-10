@@ -29,7 +29,7 @@ import io
 import json
 import math
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -159,6 +159,8 @@ class AlignmentTrace:
     slot_time_s: float
     aim_xyz: tuple[float, float, float]
     used_observation_ids: tuple[str, ...]
+    used_observation_observers: tuple[str, ...] = ()
+    used_observation_times_s: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +257,12 @@ class GroupRunRecord:
     world_snapshots: tuple[PhysicalSnapshot, ...]
     status: str
     failure_reason: str
+    step0_masked_obs_ids: tuple[str, ...] = ()
+    step0_pre_selection_propulsion_j: float = 0.0
+    step0_pre_selection_sensor_j: float = 0.0
+    step0_pre_selection_comm_device_j: float = 0.0
+    step0_pre_selection_rf_j: float = 0.0
+    step0_pre_selection_buoy_tx_j: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1247,6 +1255,10 @@ def run_e05_group(
     prior: MapPrior | None = None,
     mapper: SpatiotemporalBeliefMap | None = None,
     initial_belief: BeliefState | None = None,
+    selection_observation_filter: Callable[
+        [tuple[Observation, ...]], tuple[tuple[Observation, ...], tuple[str, ...]]
+    ]
+    | None = None,
 ) -> GroupRunRecord:
     """Execute one complete 8-step mission rollout for ``group_id`` (direct or detour)."""
 
@@ -1335,6 +1347,12 @@ def run_e05_group(
     step0_emitted_observations: tuple[Observation, ...] = ()
     step0_emitted_obs_ids: tuple[str, ...] = ()
     step0_shore_available_obs_ids: tuple[str, ...] = ()
+    step0_masked_obs_ids: tuple[str, ...] = ()
+    step0_pre_prop_j = 0.0
+    step0_pre_sensor_j = 0.0
+    step0_pre_comm_j = 0.0
+    step0_pre_rf_j = 0.0
+    step0_pre_buoy_tx_j = 0.0
     decision: ServiceCellDecision | None = None
 
     uav0_flight_distance_m = 0.0
@@ -1535,6 +1553,13 @@ def run_e05_group(
                 visible_radars,
                 target_time_s=slot_time_s,
             )
+            by_id = {obs.observation_id: obs for obs in visible_radars}
+            used_observers = tuple(by_id[oid].observer_id for oid in used_ids if oid in by_id)
+            used_times = tuple(
+                float(by_id[oid].time_s)
+                for oid in used_ids
+                if oid in by_id and by_id[oid].time_s is not None
+            )
             alignment_traces.append(
                 AlignmentTrace(
                     step=_step,
@@ -1544,6 +1569,8 @@ def run_e05_group(
                     slot_time_s=slot_time_s,
                     aim_xyz=aim_xyz,
                     used_observation_ids=used_ids,
+                    used_observation_observers=used_observers,
+                    used_observation_times_s=used_times,
                 )
             )
             return aim_xyz
@@ -1607,6 +1634,23 @@ def run_e05_group(
             b_val = float(b_j)
             buoy_tx_by_buoy[bid] = buoy_tx_by_buoy.get(bid, 0.0) + b_val
             active_energy_j += b_val
+
+        if step_idx == 0:
+            step0_pre_prop_j = float(
+                last_prop_map.get(config.uav0_id, 0.0)
+                + last_prop_map.get(config.uav1_id, 0.0)
+            )
+            step0_pre_sensor_j = float(
+                sensor_map.get(config.uav0_id, 0.0)
+                + sensor_map.get(config.uav1_id, 0.0)
+            )
+            step0_pre_comm_j = float(
+                comm_map.get(config.uav0_id, 0.0) + comm_map.get(config.uav1_id, 0.0)
+            )
+            step0_pre_rf_j = float(
+                rf_map.get(config.uav0_id, 0.0) + rf_map.get(config.uav1_id, 0.0)
+            )
+            step0_pre_buoy_tx_j = float(sum(float(v) for v in buoy_tx_map.values()))
 
         failed_uavs = {
             str(info.subject_id) for info in step_result.failures if info.subject_id is not None
@@ -1682,10 +1726,18 @@ def run_e05_group(
                     step0_target_radar_noisy_azimuth_rad = float(obs.value[1])
                     break
 
+            if selection_observation_filter is None:
+                selector_input_obs = step0_emitted_observations
+                step0_masked_obs_ids = ()
+            else:
+                selector_input_obs, step0_masked_obs_ids = selection_observation_filter(
+                    shore_avail
+                )
+
             decision = select_service_cell_public(
                 mapper,
                 initial_belief,
-                step0_emitted_observations,
+                selector_input_obs,
                 target_buoy_id=config.target_buoy_id,
                 candidate_p=config.candidate_p_cell,
                 candidate_q=config.candidate_q_cell,
@@ -1794,6 +1846,12 @@ def run_e05_group(
         failure_reason=""
         if (ledger_reconciled and prop_reconciled)
         else f"reconcile_error:ledger={ledger_reconciled},prop={prop_reconciled}",
+        step0_masked_obs_ids=step0_masked_obs_ids,
+        step0_pre_selection_propulsion_j=step0_pre_prop_j,
+        step0_pre_selection_sensor_j=step0_pre_sensor_j,
+        step0_pre_selection_comm_device_j=step0_pre_comm_j,
+        step0_pre_selection_rf_j=step0_pre_rf_j,
+        step0_pre_selection_buoy_tx_j=step0_pre_buoy_tx_j,
     )
 
 
