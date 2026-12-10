@@ -26,16 +26,24 @@ from maritime_uav.core.types import (
 )
 from maritime_uav.envs.mission_env import PhasedMissionEnv
 from maritime_uav.experiments.e05_detour_delivery import (
+    E05_V1_BASELINE_COMMIT,
     E05RunResult,
     align_buoy_from_public_radars,
     build_e05_scenario,
+    compare_against_e05_v1_baseline,
     compare_e05_runs,
+    deserialize_public_observation,
     evaluate_e05_pair,
     load_e05_config,
+    load_git_file_text,
     paired_bootstrap_ci,
     run_e05,
     run_e05_group,
     select_service_cell_public,
+    serialize_public_observation,
+    verify_e05_offline_selection,
+    write_e05_paired_csv,
+    write_e05_selection_observations_jsonl,
 )
 from maritime_uav.mapping.belief_map import SpatiotemporalBeliefMap, reported_buoy_xy
 from maritime_uav.mapping.prior import MapPrior
@@ -590,24 +598,157 @@ def test_paired_bootstrap_and_rerun_tamper_detection() -> None:
     # Tamper one CSV row field
     bad_cases = list(second.cases)
     bad_cases[0] = replace(bad_cases[0], delta_team_total_energy_j=bad_cases[0].delta_team_total_energy_j + 1e-4)
-    tampered_row = E05RunResult(config=second.config, cases=tuple(bad_cases), summary=second.summary)
+    tampered_row = E05RunResult(
+        config=second.config,
+        cases=tuple(bad_cases),
+        selection_records=second.selection_records,
+        summary=second.summary,
+    )
     res_row = compare_e05_runs(first, tampered_row)
     assert res_row["matched"] is False
     assert res_row["row_mismatch_count"] >= 1
 
+    # Tamper one selection_observations JSONL record
+    bad_obs_records = copy.deepcopy(list(second.selection_records))
+    bad_obs_records[0]["observations"][0]["value"][0] += 1e-4
+    tampered_obs = E05RunResult(
+        config=second.config,
+        cases=second.cases,
+        selection_records=tuple(bad_obs_records),
+        summary=second.summary,
+    )
+    res_obs = compare_e05_runs(first, tampered_obs)
+    assert res_obs["matched"] is False
+    assert res_obs["observation_record_mismatch_count"] >= 1
+
     # Tamper one nested summary field
     bad_summary = copy.deepcopy(second.summary)
     bad_summary["deadlines"]["deadline_5"]["selection_and_probing"]["selection_changed_count"] += 1
-    tampered_sum = E05RunResult(config=second.config, cases=second.cases, summary=bad_summary)
+    tampered_sum = E05RunResult(
+        config=second.config,
+        cases=second.cases,
+        selection_records=second.selection_records,
+        summary=bad_summary,
+    )
     res_sum = compare_e05_runs(first, tampered_sum)
     assert res_sum["matched"] is False
     assert res_sum["summary_mismatch_count"] >= 1
+
+
+def test_public_noisy_vs_diag_missing_pilot_roundtrip_offline_and_v1_alignment(
+    tmp_path: Path,
+) -> None:
+    """Verify E05-v1.1 noisy vs diagnostic separation, empty missing-pilot fields, radar round-trip, offline replay, and v1 baseline alignment."""
+
+    config = _load_small_config(seed_count=1)
+    d5 = config.deadlines[0]
+
+    # 1. Seed 100 (successful pilot in detour): noisy pilot SNR != physical diag SNR;
+    # pilot received_time_s=12.4 vs shore_summary_available_time_s=16.0; radar received_time_s=None
+    rec_100 = run_e05_group(config, d5, seed=100, group_id="detour")
+    assert rec_100.step0_pilot_attempt_result == RESULT_SUCCESS
+    assert rec_100.step0_pilot_diag_snr_db is not None
+    assert rec_100.step0_pilot_obs_received is True
+    assert rec_100.step0_pilot_obs_noisy_snr_db is not None
+    assert abs(rec_100.step0_pilot_obs_noisy_snr_db - rec_100.step0_pilot_diag_snr_db) > 1e-6
+    assert rec_100.step0_pilot_obs_sample_time_s == pytest.approx(12.0)
+    assert rec_100.step0_pilot_obs_received_time_s == pytest.approx(12.4)
+    assert rec_100.step0_shore_summary_available_time_s == pytest.approx(16.0)
+    assert rec_100.step0_target_radar_obs_received is True
+    assert rec_100.step0_target_radar_sample_time_s == pytest.approx(10.0)
+    assert rec_100.step0_target_radar_received_time_s is None
+    assert rec_100.step0_target_radar_noisy_slant_range_m is not None
+    assert rec_100.step0_target_radar_noisy_azimuth_rad is not None
+
+    # 2. Lossless serialization round-trip for every emitted step-0 observation (radar & pilot)
+    for obs in rec_100.step0_emitted_observations:
+        encoded = serialize_public_observation(obs, shore_summary_available_time_s=16.0)
+        if obs.source is ObservationSource.RADAR:
+            assert encoded["received_time_s"] is None
+            assert encoded["value_units"] == ["m", "rad"]
+            assert set(encoded["value_fields"].keys()) == {"slant_range_m", "azimuth_rad"}
+        elif obs.source is ObservationSource.COMM_PILOT:
+            assert encoded["received_time_s"] == pytest.approx(12.4)
+            assert encoded["value_units"] == ["dB"]
+            assert set(encoded["value_fields"].keys()) == {"noisy_snr_db"}
+        decoded = deserialize_public_observation(encoded)
+        assert decoded == obs
+
+    # 3. Seed 132 (known missing pilot in detour): physical diag preserved, ALL public pilot fields empty
+    rec_132 = run_e05_group(config, d5, seed=132, group_id="detour")
+    assert rec_132.step0_pilot_attempt_result == RESULT_CHANNEL
+    assert rec_132.step0_pilot_diag_snr_db == pytest.approx(-1.520671, abs=1e-5)
+    assert rec_132.step0_pilot_attempt_start_s == pytest.approx(12.0)
+    assert rec_132.step0_pilot_attempt_end_s == pytest.approx(12.4)
+    assert rec_132.step0_pilot_obs_received is False
+    assert rec_132.step0_pilot_obs_id == ""
+    assert rec_132.step0_pilot_obs_noisy_snr_db is None
+    assert rec_132.step0_pilot_obs_sample_time_s is None
+    assert rec_132.step0_pilot_obs_received_time_s is None
+    assert rec_132.step0_target_radar_obs_received is True
+    assert rec_132.decision.chosen_label == "P"
+    assert abs(rec_132.decision.score_p_db - rec_132.decision.score_q_db) <= 1e-12
+
+    pair_132 = evaluate_e05_pair(config, d5, seed=132)
+    row_132 = pair_132.to_csv_row()
+    assert row_132["detour_step0_pilot_obs_received"] == "false"
+    assert row_132["detour_step0_pilot_obs_id"] == ""
+    assert row_132["detour_step0_pilot_obs_noisy_snr_db"] == ""
+    assert row_132["detour_step0_pilot_obs_sample_time_s"] == ""
+    assert row_132["detour_step0_pilot_obs_received_time_s"] == ""
+    assert row_132["detour_step0_pilot_attempt_result"] == RESULT_CHANNEL
+    assert float(row_132["detour_step0_pilot_diag_snr_db"]) == pytest.approx(-1.520671, abs=1e-5)
+
+    # 4. Offline selection replay strictly from JSONL + tamper detection
+    two_seed_cfg = replace(config, seeds=(100, 132))
+    res = run_e05(two_seed_cfg, repo_root=REPO_ROOT)
+    csv_path = tmp_path / "paired.csv"
+    jsonl_path = tmp_path / "selection_observations.jsonl"
+    write_e05_paired_csv(res.cases, csv_path)
+    write_e05_selection_observations_jsonl(res.selection_records, jsonl_path)
+
+    offline = verify_e05_offline_selection(two_seed_cfg, csv_path, jsonl_path, float_tol=1e-12)
+    assert offline["matched"] is True
+    assert offline["total_decisions_checked"] == 8  # 2 seeds x 2 deadlines x 2 groups
+    assert offline["score_max_abs_diff_db"] <= 1e-12
+    assert offline["selection_mismatch_count"] == 0
+    assert offline["missing_pilot_empty_field_violations"] == 0
+    assert offline["missing_pilot_decisions"] == 2  # seed 132 detour across 2 deadlines
+    assert offline["examples"]["successful_probe"] is not None
+    assert offline["examples"]["missing_pilot"] is not None
+
+    # Tamper one noisy pilot reading in JSONL -> offline replay must fail!
+    tampered_records = copy.deepcopy(list(res.selection_records))
+    for rec in tampered_records:
+        for obs in rec["observations"]:
+            if obs["source"] == "comm_pilot":
+                obs["value"][0] += 5.0
+                break
+        else:
+            continue
+        break
+    tampered_jsonl = tmp_path / "tampered.jsonl"
+    write_e05_selection_observations_jsonl(tampered_records, tampered_jsonl)
+    offline_bad = verify_e05_offline_selection(two_seed_cfg, csv_path, tampered_jsonl, float_tol=1e-12)
+    assert offline_bad["matched"] is False
+    assert offline_bad["score_max_abs_diff_db"] > 0.1
+
+    # 5. Historical E05-v1 baseline alignment (when frozen commit 5828057 is in git history)
+    v1_text = load_git_file_text(
+        REPO_ROOT, E05_V1_BASELINE_COMMIT, "docs/experiments/results/E05/paired.csv"
+    )
+    if v1_text is not None:
+        v1_cmp = compare_against_e05_v1_baseline(v1_text, res.cases)
+        assert v1_cmp["matched"] is True
+        assert v1_cmp["rows_checked"] == 4
+        assert v1_cmp["max_abs_diff"] <= 1e-12
 
 
 def test_cli_end_to_end_smoke_with_verify_rerun(tmp_path: Path) -> None:
     """CLI writes paired.csv, strict summary.json, and clean Chinese report.md with --verify-rerun."""
 
     from scripts.run_e05 import main as run_e05_main
+    from scripts.verify_e05_selection import main as verify_e05_main
 
     out_dir = tmp_path / "e05_smoke"
     rc = run_e05_main(
@@ -628,9 +769,23 @@ def test_cli_end_to_end_smoke_with_verify_rerun(tmp_path: Path) -> None:
     assert rc == 0
 
     csv_path = out_dir / "paired.csv"
+    jsonl_path = out_dir / "selection_observations.jsonl"
     json_path = out_dir / "summary.json"
     md_path = out_dir / "report.md"
-    assert csv_path.exists() and json_path.exists() and md_path.exists()
+    assert csv_path.exists() and jsonl_path.exists() and json_path.exists() and md_path.exists()
+
+    # Standalone offline verifier CLI must exit 0
+    rc_verify = verify_e05_main(
+        [
+            "--config",
+            str(E05_CONFIG_PATH),
+            "--paired-csv",
+            str(csv_path),
+            "--observations-jsonl",
+            str(jsonl_path),
+        ]
+    )
+    assert rc_verify == 0
 
     with csv_path.open("r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
@@ -638,12 +793,16 @@ def test_cli_end_to_end_smoke_with_verify_rerun(tmp_path: Path) -> None:
     assert len({r["case_id"] for r in rows}) == 6
 
     summary = json.loads(json_path.read_text(encoding="utf-8"))
-    assert summary["task_version"] == "E05-v1"
+    assert summary["task_version"] == "E05-v1.1"
     assert summary["rerun_consistency"]["matched"] is True
+    assert summary["offline_selection_replay"]["matched"] is True
     assert summary["verifications"]["exogenous_world_aligned"]["matched"] is True
     assert summary["verifications"]["delta_J_decomposition_identity"]["exact_identity"] is True
     assert summary["verifications"]["independent_ledger_reconciled"]["all_matched"] is True
     assert summary["verifications"]["propulsion_energy_reconciled"]["all_matched"] is True
+    assert summary["verifications"]["missing_pilot_public_fields_audit"]["all_public_fields_empty_on_missing"] is True
+    if "v1_baseline_comparison" in summary:
+        assert summary["v1_baseline_comparison"]["matched"] is True
 
     report = md_path.read_text(encoding="utf-8")
     for heading in ("测试内容", "主要发现", "对应问题", "证据边界"):

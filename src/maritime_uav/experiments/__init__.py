@@ -48,12 +48,16 @@ from maritime_uav.experiments.e05_detour_delivery import (
     E05PairedCase,
     E05RunResult,
     align_buoy_from_public_radars,
+    compare_against_e05_v1_baseline,
     compare_e05_runs,
+    deserialize_public_observation,
     evaluate_e05_pair,
     load_e05_config,
     run_e05,
     run_e05_group,
     select_service_cell_public,
+    serialize_public_observation,
+    verify_e05_offline_selection,
 )
 from maritime_uav.experiments.information_value import run_information_study
 
@@ -75,6 +79,7 @@ __all__ = [
     "audit_cross_grid_invariance",
     "audit_delayed_control",
     "build_storage_grid_spec",
+    "compare_against_e05_v1_baseline",
     "compare_e01_runs",
     "compare_e02_runs",
     "compare_e03_runs",
@@ -82,6 +87,7 @@ __all__ = [
     "compare_e05_runs",
     "compute_anchor_pointing_loss_upper_bound",
     "decide_alignment_from_public_radar",
+    "deserialize_public_observation",
     "evaluate_e02_trajectory",
     "evaluate_e04_case",
     "evaluate_e05_pair",
@@ -102,6 +108,8 @@ __all__ = [
     "run_information_study",
     "run_study",
     "select_service_cell_public",
+    "serialize_public_observation",
     "verify_100m_against_e01",
     "verify_against_e01_paired_csv",
+    "verify_e05_offline_selection",
 ]

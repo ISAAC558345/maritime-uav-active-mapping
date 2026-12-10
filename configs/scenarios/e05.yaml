@@ -1,12 +1,14 @@
-# E05-v1: Paired Direct vs Detour On-Time Weighted Delivery Configuration.
-# Strictly inherits all E04 physical, noise, link, antenna, slot, 0 dB SNR
-# threshold, and buoy anchor parameters (100 m physical grid, buoy drift
+# E05-v1.1: Paired Direct vs Detour On-Time Weighted Delivery Configuration.
+# Strictly inherits all E04/E05-v1 physical, noise, link, antenna, slot, 0 dB
+# SNR threshold, and buoy anchor parameters (100 m physical grid, buoy drift
 # radius=15 m, sigma=6 m, tau=60 s, other_loss=35 dB, residual_sigma=4 dB,
 # residual_length=200 m, residual_tau=60 s). Uses independent world seeds
 # 100..599 (disjoint from E01-E04 seeds 0..99). No parameter is tuned to
-# favor either group.
+# favor either group. Revision v1.1 adds full step-0 public noisy observation
+# logging and offline selection replay verification without altering physics
+# or delivery outcomes.
 
-task_version: E05-v1
+task_version: E05-v1.1
 experiment_id: E05
 description: >-
   Paired two-UAV mechanism experiment comparing direct-with-en-route-probe
