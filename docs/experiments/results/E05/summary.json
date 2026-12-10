@@ -1,11 +1,11 @@
 {
-  "task_version": "E05-v1",
+  "task_version": "E05-v1.1",
   "experiment_id": "E05",
   "status": "completed",
-  "code_sha": "58b7afc28b42e963b0cbce17c5378161e4b5256c",
+  "code_sha": "5be4267034bf446e41ad95ee01cea63c6da32fe2",
   "working_tree_dirty": false,
   "config_relpath": "configs/scenarios/e05.yaml",
-  "config_sha256": "85ef4b30f0cb0cc7bd5e5648ee62d901bf0dcd103f3f3f3f18ac1f2459bfc5b3",
+  "config_sha256": "1b2d0206ca793f0dc2226097a7702b0cc4864a640b1f316d679570d3e973ec2f",
   "environment": {
     "python_version": "3.13.5",
     "platform": "Windows-11-10.0.26300-SP0",
@@ -26,12 +26,15 @@
   "sample_counts": {
     "total_planned_cases": 1000,
     "total_valid_cases": 1000,
-    "total_failed_cases": 0
+    "total_failed_cases": 0,
+    "selection_observation_records": 1000,
+    "total_route_selection_decisions": 2000
   },
   "verifications": {
     "exogenous_world_aligned": {
       "matched": true,
-      "max_abs_diff": 0.0
+      "max_abs_diff": 0.0,
+      "granularity": "committed_step_end_snapshots_steps_0_to_7"
     },
     "delta_J_decomposition_identity": {
       "exact_identity": true,
@@ -42,6 +45,15 @@
     },
     "propulsion_energy_reconciled": {
       "all_matched": true
+    },
+    "missing_pilot_public_fields_audit": {
+      "missing_pilot_route_rows": 8,
+      "all_public_fields_empty_on_missing": true
+    },
+    "cross_deadline_step0_observations": {
+      "identical_seed_route_groups": 1000,
+      "divergent_seed_route_groups": 0,
+      "all_identical_across_deadlines": true
     },
     "any_flight_failure_observed": false
   },
@@ -146,6 +158,7 @@
         "detour_step0_radar_received_count": 500,
         "detour_step0_pilot_received_count": 496,
         "detour_step0_pilot_missing_count": 4,
+        "step0_pilot_noisy_vs_diag_max_abs_diff_db": 3.1368665587998175,
         "direct_chosen_P_count": 240,
         "direct_chosen_Q_count": 260,
         "detour_chosen_P_count": 257,
@@ -305,6 +318,7 @@
         "detour_step0_radar_received_count": 500,
         "detour_step0_pilot_received_count": 496,
         "detour_step0_pilot_missing_count": 4,
+        "step0_pilot_noisy_vs_diag_max_abs_diff_db": 3.1368665587998175,
         "direct_chosen_P_count": 240,
         "direct_chosen_Q_count": 260,
         "detour_chosen_P_count": 257,
@@ -369,12 +383,95 @@
   "rerun_consistency": {
     "matched": true,
     "cases_checked": 1000,
-    "fields_per_case_checked": 150,
+    "fields_per_case_checked": 186,
+    "selection_records_checked": 1000,
     "row_max_abs_diff": 0.0,
+    "observation_record_max_abs_diff": 0.0,
     "summary_max_abs_diff": 0.0,
     "row_mismatch_count": 0,
+    "observation_record_mismatch_count": 0,
     "summary_mismatch_count": 0,
     "row_mismatches_sample": [],
+    "observation_mismatches_sample": [],
     "summary_mismatches_sample": []
+  },
+  "offline_selection_replay": {
+    "matched": true,
+    "float_tolerance_db": 1e-12,
+    "total_pairs_checked": 1000,
+    "total_decisions_checked": 2000,
+    "unique_observation_records_loaded": 1000,
+    "score_max_abs_diff_db": 4.991562718714704e-13,
+    "residual_mean_max_abs_diff_db": 4.996003610813204e-13,
+    "selection_mismatch_count": 0,
+    "used_obs_id_mismatch_count": 0,
+    "missing_pilot_empty_field_violations": 0,
+    "successful_pilot_decisions": 1992,
+    "missing_pilot_decisions": 8,
+    "pilot_noisy_vs_diag_max_abs_diff_db": 3.1368665588,
+    "selection_mismatches_sample": [],
+    "used_id_mismatches_sample": [],
+    "missing_pilot_violations_sample": [],
+    "examples": {
+      "successful_probe": {
+        "case_id": "deadline_5_seed0100",
+        "deadline_id": "deadline_5",
+        "seed": 100,
+        "group_id": "detour",
+        "record_key": "seed0100_detour",
+        "probe_cell": "(1,8)",
+        "pilot_attempt_result": "success",
+        "pilot_diag_snr_db": 3.207692033576,
+        "pilot_obs_noisy_snr_db": 2.206373535497,
+        "pilot_obs_sample_time_s": 12.0,
+        "pilot_obs_received_time_s": 12.4,
+        "shore_summary_available_time_s": 16.0,
+        "radar_noisy_slant_range_m": 503.017057362,
+        "radar_noisy_azimuth_rad": -2.510637692375,
+        "radar_received_time_s": null,
+        "replayed_score_P_db": 4.545396386977243,
+        "recorded_score_P_db": 4.545396386977,
+        "replayed_score_Q_db": 5.730701546953363,
+        "recorded_score_Q_db": 5.730701546953,
+        "max_score_abs_diff_db": 3.632649736573512e-13,
+        "replayed_chosen_label": "Q",
+        "recorded_chosen_label": "Q"
+      },
+      "missing_pilot": {
+        "case_id": "deadline_5_seed0132",
+        "deadline_id": "deadline_5",
+        "seed": 132,
+        "group_id": "detour",
+        "record_key": "seed0132_detour",
+        "probe_cell": "(1,8)",
+        "pilot_attempt_result": "channel_failure",
+        "pilot_diag_snr_db": -1.520671213369,
+        "pilot_attempt_start_s": 12.0,
+        "pilot_attempt_end_s": 12.4,
+        "pilot_obs_noisy_snr_db": null,
+        "pilot_obs_received_time_s": null,
+        "shore_summary_available_time_s": 16.0,
+        "radar_obs_received": true,
+        "radar_noisy_slant_range_m": 509.418092007204,
+        "radar_noisy_azimuth_rad": -2.486331276349,
+        "replayed_score_P_db": 9.903937779819273,
+        "recorded_score_P_db": 9.903937779819,
+        "replayed_score_Q_db": 9.903937779819273,
+        "recorded_score_Q_db": 9.903937779819,
+        "max_score_abs_diff_db": 2.7355895326763857e-13,
+        "replayed_chosen_label": "P",
+        "recorded_chosen_label": "P"
+      }
+    }
+  },
+  "v1_baseline_comparison": {
+    "baseline_commit": "58280572ec8956230c9e07f7fb45cf29bf348aeb",
+    "matched": true,
+    "rows_checked": 1000,
+    "columns_checked_per_row": 112,
+    "float_tolerance": 1e-09,
+    "max_abs_diff": 0.0,
+    "mismatch_count": 0,
+    "mismatches_sample": []
   }
 }
