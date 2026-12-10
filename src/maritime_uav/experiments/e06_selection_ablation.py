@@ -1345,6 +1345,134 @@ def run_e06(
     return E06RunResult(config=config, cases=tuple(all_cases), summary=summary)
 
 
+E06_VISIBLE_VS_E05_STR_PAIRS: tuple[tuple[str, str], ...] = (
+    ("selection_record_key", "e05_selection_record_key"),
+    ("probe_cell", "probe_cell"),
+    ("step0_selector_used_obs_ids", "visible_selector_used_obs_ids"),
+    ("chosen_label", "visible_chosen_label"),
+    ("chosen_cell", "visible_chosen_cell"),
+    ("target_collect_attempts", "visible_target_collect_attempts"),
+    ("target_collected", "visible_target_collected"),
+    ("target_collect_step", "visible_target_collect_step"),
+    ("target_upload_attempts", "visible_target_upload_attempts"),
+    ("target_delivered_on_time", "visible_target_delivered_on_time"),
+    ("target_delivery_step", "visible_target_delivery_step"),
+    ("target_final_location", "visible_target_final_location"),
+    ("target_expired", "visible_target_expired"),
+    ("other_collect_attempts", "visible_other_collect_attempts"),
+    ("other_collected", "visible_other_collected"),
+    ("other_collect_step", "visible_other_collect_step"),
+    ("other_upload_attempts", "visible_other_upload_attempts"),
+    ("other_delivered_on_time", "visible_other_delivered_on_time"),
+    ("other_delivery_step", "visible_other_delivery_step"),
+    ("other_final_location", "visible_other_final_location"),
+    ("other_expired", "visible_other_expired"),
+    ("delivered_bits_sum", "visible_delivered_bits_sum"),
+)
+
+E06_VISIBLE_VS_E05_FLOAT_PAIRS: tuple[tuple[str, str], ...] = (
+    ("residual_mean_P_db", "visible_residual_mean_P_db"),
+    ("residual_mean_Q_db", "visible_residual_mean_Q_db"),
+    ("score_P_db", "visible_score_P_db"),
+    ("score_Q_db", "visible_score_Q_db"),
+    ("target_collect_start_time_s", "visible_target_collect_start_time_s"),
+    ("target_collect_end_time_s", "visible_target_collect_end_time_s"),
+    ("target_collect_snr_db", "visible_target_collect_snr_db"),
+    ("target_upload_start_time_s", "visible_target_upload_start_time_s"),
+    ("target_delivery_complete_time_s", "visible_target_delivery_complete_time_s"),
+    ("target_upload_snr_db", "visible_target_upload_snr_db"),
+    ("J_target", "visible_J_target"),
+    ("other_collect_start_time_s", "visible_other_collect_start_time_s"),
+    ("other_collect_end_time_s", "visible_other_collect_end_time_s"),
+    ("other_collect_snr_db", "visible_other_collect_snr_db"),
+    ("other_upload_start_time_s", "visible_other_upload_start_time_s"),
+    ("other_delivery_complete_time_s", "visible_other_delivery_complete_time_s"),
+    ("other_upload_snr_db", "visible_other_upload_snr_db"),
+    ("J_other", "visible_J_other"),
+    ("J_team", "visible_J_team"),
+    ("env_reward_sum", "visible_env_reward_sum"),
+    ("uav0_propulsion_j", "visible_uav0_propulsion_j"),
+    ("uav1_propulsion_j", "visible_uav1_propulsion_j"),
+    ("team_propulsion_j", "visible_team_propulsion_j"),
+    ("team_sensor_j", "visible_team_sensor_j"),
+    ("team_comm_device_j", "visible_team_comm_device_j"),
+    ("team_rf_j", "visible_team_rf_j"),
+    ("team_buoy_tx_j", "visible_team_buoy_tx_j"),
+    ("team_total_energy_j", "visible_team_total_energy_j"),
+    ("team_active_energy_j", "visible_team_active_energy_j"),
+    ("team_waiting_energy_j", "visible_team_waiting_energy_j"),
+)
+
+
+def verify_e06_visible_csv_against_e05_baseline(
+    e05_paired_csv_text: str,
+    e06_paired_csv_rows: Sequence[Mapping[str, str]],
+    *,
+    baseline_commit: str = E05_V1_1_BASELINE_COMMIT,
+    float_tol: float = 1e-12,
+) -> dict[str, Any]:
+    """Verify E06 visible-arm CSV rows line-by-line against frozen E05-v1.1 paired.csv using all 52 mapped columns."""
+
+    e05_rows = list(csv.DictReader(io.StringIO(e05_paired_csv_text)))
+    e05_by_key = {(r["deadline_id"], int(r["seed"])): r for r in e05_rows}
+
+    mismatches: list[str] = []
+    max_diff = 0.0
+    matched_rows = 0
+    seen_case_ids: set[str] = set()
+
+    for r_e06 in e06_paired_csv_rows:
+        case_id = str(r_e06["case_id"])
+        if case_id in seen_case_ids:
+            mismatches.append(f"duplicate_case_id:{case_id}")
+            continue
+        seen_case_ids.add(case_id)
+        deadline_id = str(r_e06["deadline_id"])
+        route_id = str(r_e06["route_id"])
+        seed = int(r_e06["seed"])
+        key = (deadline_id, seed)
+        if key not in e05_by_key:
+            mismatches.append(f"missing_e05:{case_id}")
+            continue
+        r_e05 = e05_by_key[key]
+        row_ok = True
+        for e05_suf, e06_col in E06_VISIBLE_VS_E05_STR_PAIRS:
+            v5 = r_e05[f"{route_id}_{e05_suf}"]
+            v6 = str(r_e06[e06_col])
+            if v5 != v6:
+                row_ok = False
+                mismatches.append(f"{case_id}.{e06_col}:{v6!r}!={v5!r}")
+        for e05_suf, e06_col in E06_VISIBLE_VS_E05_FLOAT_PAIRS:
+            v5 = r_e05[f"{route_id}_{e05_suf}"]
+            v6 = str(r_e06[e06_col])
+            if (v5 == "") != (v6 == ""):
+                row_ok = False
+                mismatches.append(f"{case_id}.{e06_col}:{v6!r}!={v5!r}")
+                continue
+            if v5 == "":
+                continue
+            diff = abs(float(v5) - float(v6))
+            max_diff = max(max_diff, diff)
+            if diff > float_tol or math.isnan(diff):
+                row_ok = False
+                mismatches.append(f"{case_id}.{e06_col}:{v6}!={v5}(diff={diff})")
+        if row_ok:
+            matched_rows += 1
+
+    return {
+        "baseline_commit": baseline_commit,
+        "matched": len(mismatches) == 0 and matched_rows == len(e06_paired_csv_rows),
+        "rows_checked": len(e06_paired_csv_rows),
+        "rows_matched": matched_rows,
+        "columns_checked_per_row": len(E06_VISIBLE_VS_E05_STR_PAIRS)
+        + len(E06_VISIBLE_VS_E05_FLOAT_PAIRS),
+        "float_tolerance": float(float_tol),
+        "max_abs_diff": float(max_diff),
+        "mismatch_count": len(mismatches),
+        "mismatches_sample": mismatches[:10],
+    }
+
+
 def verify_e06_visible_against_e05_baseline(
     e05_paired_csv_text: str,
     e06_cases: Sequence[E06PairedCase],
@@ -1354,113 +1482,12 @@ def verify_e06_visible_against_e05_baseline(
 ) -> dict[str, Any]:
     """Verify all 2,000 E06 visible-arm rows line-by-line against frozen E05-v1.1 paired.csv."""
 
-    e05_rows = list(csv.DictReader(io.StringIO(e05_paired_csv_text)))
-    e05_by_key = {(r["deadline_id"], int(r["seed"])): r for r in e05_rows}
-
-    str_pairs = [
-        ("selection_record_key", "e05_selection_record_key"),
-        ("probe_cell", "probe_cell"),
-        ("step0_selector_used_obs_ids", "visible_selector_used_obs_ids"),
-        ("chosen_label", "visible_chosen_label"),
-        ("chosen_cell", "visible_chosen_cell"),
-        ("target_collect_attempts", "visible_target_collect_attempts"),
-        ("target_collected", "visible_target_collected"),
-        ("target_collect_step", "visible_target_collect_step"),
-        ("target_upload_attempts", "visible_target_upload_attempts"),
-        ("target_delivered_on_time", "visible_target_delivered_on_time"),
-        ("target_delivery_step", "visible_target_delivery_step"),
-        ("target_final_location", "visible_target_final_location"),
-        ("target_expired", "visible_target_expired"),
-        ("other_collect_attempts", "visible_other_collect_attempts"),
-        ("other_collected", "visible_other_collected"),
-        ("other_collect_step", "visible_other_collect_step"),
-        ("other_upload_attempts", "visible_other_upload_attempts"),
-        ("other_delivered_on_time", "visible_other_delivered_on_time"),
-        ("other_delivery_step", "visible_other_delivery_step"),
-        ("other_final_location", "visible_other_final_location"),
-        ("other_expired", "visible_other_expired"),
-        ("delivered_bits_sum", "visible_delivered_bits_sum"),
-    ]
-    float_pairs = [
-        ("residual_mean_P_db", "visible_residual_mean_P_db"),
-        ("residual_mean_Q_db", "visible_residual_mean_Q_db"),
-        ("score_P_db", "visible_score_P_db"),
-        ("score_Q_db", "visible_score_Q_db"),
-        ("target_collect_start_time_s", "visible_target_collect_start_time_s"),
-        ("target_collect_end_time_s", "visible_target_collect_end_time_s"),
-        ("target_collect_snr_db", "visible_target_collect_snr_db"),
-        ("target_upload_start_time_s", "visible_target_upload_start_time_s"),
-        ("target_delivery_complete_time_s", "visible_target_delivery_complete_time_s"),
-        ("target_upload_snr_db", "visible_target_upload_snr_db"),
-        ("J_target", "visible_J_target"),
-        ("other_collect_start_time_s", "visible_other_collect_start_time_s"),
-        ("other_collect_end_time_s", "visible_other_collect_end_time_s"),
-        ("other_collect_snr_db", "visible_other_collect_snr_db"),
-        ("other_upload_start_time_s", "visible_other_upload_start_time_s"),
-        ("other_delivery_complete_time_s", "visible_other_delivery_complete_time_s"),
-        ("other_upload_snr_db", "visible_other_upload_snr_db"),
-        ("J_other", "visible_J_other"),
-        ("J_team", "visible_J_team"),
-        ("env_reward_sum", "visible_env_reward_sum"),
-        ("uav0_propulsion_j", "visible_uav0_propulsion_j"),
-        ("uav1_propulsion_j", "visible_uav1_propulsion_j"),
-        ("team_propulsion_j", "visible_team_propulsion_j"),
-        ("team_sensor_j", "visible_team_sensor_j"),
-        ("team_comm_device_j", "visible_team_comm_device_j"),
-        ("team_rf_j", "visible_team_rf_j"),
-        ("team_buoy_tx_j", "visible_team_buoy_tx_j"),
-        ("team_total_energy_j", "visible_team_total_energy_j"),
-        ("team_active_energy_j", "visible_team_active_energy_j"),
-        ("team_waiting_energy_j", "visible_team_waiting_energy_j"),
-    ]
-
-    mismatches: list[str] = []
-    max_diff = 0.0
-    matched_rows = 0
-
-    for item in e06_cases:
-        key = (item.deadline_id, item.seed)
-        if key not in e05_by_key:
-            mismatches.append(f"missing_e05:{item.case_id}")
-            continue
-        r_e05 = e05_by_key[key]
-        r_e06 = item.to_csv_row()
-        prefix = item.route_id  # "direct" or "detour"
-        row_ok = True
-        for e05_suf, e06_col in str_pairs:
-            v5 = r_e05[f"{prefix}_{e05_suf}"]
-            v6 = r_e06[e06_col]
-            if v5 != v6:
-                row_ok = False
-                mismatches.append(f"{item.case_id}.{e06_col}:{v6!r}!={v5!r}")
-        for e05_suf, e06_col in float_pairs:
-            v5 = r_e05[f"{prefix}_{e05_suf}"]
-            v6 = r_e06[e06_col]
-            if (v5 == "") != (v6 == ""):
-                row_ok = False
-                mismatches.append(f"{item.case_id}.{e06_col}:{v6!r}!={v5!r}")
-                continue
-            if v5 == "":
-                continue
-            diff = abs(float(v5) - float(v6))
-            max_diff = max(max_diff, diff)
-            if diff > float_tol:
-                row_ok = False
-                mismatches.append(f"{item.case_id}.{e06_col}:{v6}!={v5}(diff={diff})")
-        if row_ok:
-            matched_rows += 1
-
-    return {
-        "baseline_commit": baseline_commit,
-        "matched": len(mismatches) == 0 and matched_rows == len(e06_cases),
-        "rows_checked": len(e06_cases),
-        "rows_matched": matched_rows,
-        "columns_checked_per_row": len(str_pairs) + len(float_pairs),
-        "float_tolerance": float(float_tol),
-        "max_abs_diff": float(max_diff),
-        "mismatch_count": len(mismatches),
-        "mismatches_sample": mismatches[:10],
-    }
+    return verify_e06_visible_csv_against_e05_baseline(
+        e05_paired_csv_text,
+        [item.to_csv_row() for item in e06_cases],
+        baseline_commit=baseline_commit,
+        float_tol=float_tol,
+    )
 
 
 def verify_e06_masked_offline_replay(
@@ -1484,12 +1511,34 @@ def verify_e06_masked_offline_replay(
     target_subject = format_buoy_subject(config.masked_target_buoy_id)
     other_subject = format_buoy_subject(e05.other_buoy_id)
 
-    # Phase 1: Pure public reconstruction & masked selection replay
+    # Phase 1: Pure public reconstruction & masked selection replay (with strict foreign-key binding)
     replayed: dict[str, tuple[Any, tuple[str, ...], int, int]] = {}
+    foreign_key_mismatches: list[str] = []
+    seen_case_ids: set[str] = set()
     for row in csv_rows:
         case_id = row["case_id"]
+        if case_id in seen_case_ids:
+            foreign_key_mismatches.append(f"duplicate_case_id:{case_id}")
+            continue
+        seen_case_ids.add(case_id)
+        row_seed = int(row["seed"])
+        row_route = str(row["route_id"])
+        row_deadline = str(row["deadline_id"])
         key = row["e05_selection_record_key"]
+        if key not in obs_records:
+            foreign_key_mismatches.append(f"{case_id}:missing_record_key:{key}")
+            continue
         rec = obs_records[key]
+        if (
+            int(rec["seed"]) != row_seed
+            or str(rec["group_id"]) != row_route
+            or row_deadline not in rec.get("deadlines", ())
+        ):
+            foreign_key_mismatches.append(
+                f"{case_id}:fk_mismatch:key={key}->({rec['seed']},{rec['group_id']},{rec.get('deadlines')})"
+                f"!=({row_seed},{row_route},{row_deadline})"
+            )
+            continue
         raw_obs = tuple(deserialize_public_observation(item) for item in rec["observations"])
         kept_obs, masked_ids = mask_step0_target_observations(
             raw_obs,
@@ -1533,6 +1582,8 @@ def verify_e06_masked_offline_replay(
 
     for row in csv_rows:
         case_id = row["case_id"]
+        if case_id not in replayed:
+            continue
         dec, masked_ids, target_leaks, other_retained = replayed[case_id]
         total_target_leaks += target_leaks
         if row["route_id"] == "direct" and other_retained > 0:
@@ -1557,7 +1608,8 @@ def verify_e06_masked_offline_replay(
             )
 
     matched = (
-        total_target_leaks == 0
+        len(foreign_key_mismatches) == 0
+        and total_target_leaks == 0
         and len(selection_mismatches) == 0
         and len(used_id_mismatches) == 0
         and len(masked_id_mismatches) == 0
@@ -1570,11 +1622,13 @@ def verify_e06_masked_offline_replay(
         "rows_checked": len(csv_rows),
         "score_max_abs_diff_db": float(score_max_diff),
         "residual_mean_max_abs_diff_db": float(res_max_diff),
+        "foreign_key_mismatch_count": len(foreign_key_mismatches),
         "selection_mismatch_count": len(selection_mismatches),
         "used_obs_id_mismatch_count": len(used_id_mismatches),
         "masked_obs_id_mismatch_count": len(masked_id_mismatches),
         "target_obs_leak_count": int(total_target_leaks),
         "direct_buoy_other_radar_retained_rows": int(direct_other_radar_retained_rows),
+        "foreign_key_mismatches_sample": foreign_key_mismatches[:10],
         "selection_mismatches_sample": selection_mismatches[:10],
         "used_id_mismatches_sample": used_id_mismatches[:10],
         "masked_id_mismatches_sample": masked_id_mismatches[:10],

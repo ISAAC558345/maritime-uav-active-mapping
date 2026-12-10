@@ -1,0 +1,57 @@
+# E07-v1: Target Radar vs Link Pilot Layer Ablation on 16 s Service Selection.
+# Reuses frozen E06 results (commit 7c7729f8046aae5d79d865a8c5de7946fbf46ae4)
+# for both_masked and both_visible arms, and frozen E05-v1.1 public step-0
+# observations (commit a1ea2ad42ac08f28508cb45a4d182e0de382d8fe). Executes two
+# new arms (radar_only and pilot_only) across 500 independent worlds (seeds
+# 100..599), 2 fixed UAV-0 routes (detour & direct), and 2 deadlines
+# (deadline_5 primary, deadline_7 control), totaling 4,000 new rollouts paired
+# into 2,000 complete four-arm comparison units.
+
+task_version: E07-v1
+experiment_id: E07
+description: >-
+  Four-arm layer ablation (both_masked, radar_only, pilot_only, both_visible)
+  isolating the individual and incremental contributions of step-0 target radar
+  and step-0 target uplink pilot observations to 16 s shore service-cell
+  selection and on-time weighted bit delivery.
+
+references:
+  e05_config_path: configs/scenarios/e05.yaml
+  e06_config_path: configs/scenarios/e06.yaml
+  e05_baseline_commit: a1ea2ad42ac08f28508cb45a4d182e0de382d8fe
+  e06_baseline_commit: 7c7729f8046aae5d79d865a8c5de7946fbf46ae4
+  e05_paired_csv: docs/experiments/results/E05/paired.csv
+  e05_observations_jsonl: docs/experiments/results/E05/selection_observations.jsonl
+  e06_paired_csv: docs/experiments/results/E06/paired.csv
+  float_tolerance: 1.0e-12
+
+evaluation:
+  primary_deadline_id: deadline_5
+  primary_route_id: detour
+  routes:
+    - id: detour
+      label: 绕行并提前测量 (500 m)
+    - id: direct
+      label: 直达并顺路测量 (300 m)
+  natural_missing_pilot_seeds_detour: [132, 150, 547, 584]
+  arms:
+    both_masked:
+      label: 两者均屏蔽
+      source: frozen_e06_masked
+      mask_target_radar: true
+      mask_target_uplink_pilot: true
+    radar_only:
+      label: 仅雷达
+      source: new_e07_rollout
+      mask_target_radar: false
+      mask_target_uplink_pilot: true
+    pilot_only:
+      label: 仅导频
+      source: new_e07_rollout
+      mask_target_radar: true
+      mask_target_uplink_pilot: false
+    both_visible:
+      label: 雷达和导频
+      source: frozen_e06_visible
+      mask_target_radar: false
+      mask_target_uplink_pilot: false
