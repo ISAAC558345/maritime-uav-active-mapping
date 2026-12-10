@@ -1,0 +1,40 @@
+# E06-v1: Fixed-Route Selection Visibility Ablation Configuration.
+# Reuses E05-v1.1 (frozen commit a1ea2ad42ac08f28508cb45a4d182e0de382d8fe)
+# physical parameters, routes (detour & direct), seeds 100..599, two deadlines
+# (deadline_5 primary, deadline_7 control), public 16 s selector, and live
+# same-frame collection beam alignment. Isolates the effect of UAV-0's step-0
+# target observations (buoy_target radar + buoy_target uplink pilot) on the
+# 16 s shore service-cell selection while holding route, scanning, and
+# collection alignment rules identical.
+
+task_version: E06-v1
+experiment_id: E06
+description: >-
+  Paired 2x2 ablation crossing fixed UAV-0 route (detour vs direct) with 16 s
+  shore selection visibility (visible vs masked) over 500 independent worlds
+  (seeds 100..599) and two deadlines (deadline_5, deadline_7), totaling 2,000
+  paired visible-vs-masked comparisons (4,000 mission rollouts).
+
+e05_reference:
+  config_path: configs/scenarios/e05.yaml
+  baseline_commit: a1ea2ad42ac08f28508cb45a4d182e0de382d8fe
+  paired_csv: docs/experiments/results/E05/paired.csv
+  observations_jsonl: docs/experiments/results/E05/selection_observations.jsonl
+  float_tolerance: 1.0e-12
+
+evaluation:
+  primary_deadline_id: deadline_5
+  primary_route_id: detour
+  routes:
+    - id: detour
+      label: 绕行并提前测量 (500 m)
+    - id: direct
+      label: 直达并顺路测量 (300 m)
+  mask_policy:
+    masked_observer_id: uav_0
+    masked_step: 0
+    masked_target_buoy_id: buoy_target
+    mask_target_radar: true
+    mask_target_uplink_pilot: true
+    preserve_other_public_observations: true
+    keep_same_collection_alignment_rules: true
