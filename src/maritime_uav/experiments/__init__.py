@@ -70,6 +70,17 @@ from maritime_uav.experiments.e06_selection_ablation import (
     run_e06,
     verify_e06_masked_offline_replay,
     verify_e06_visible_against_e05_baseline,
+    verify_e06_visible_csv_against_e05_baseline,
+)
+from maritime_uav.experiments.e07_layer_ablation import (
+    E07Config,
+    E07PairedCase,
+    E07RunResult,
+    compare_e07_runs,
+    compute_probe_baseline_and_innovation,
+    load_e07_config,
+    run_e07,
+    verify_e07_offline_replay,
 )
 from maritime_uav.experiments.information_value import run_information_study
 
@@ -88,6 +99,9 @@ __all__ = [
     "E06Config",
     "E06PairedCase",
     "E06RunResult",
+    "E07Config",
+    "E07PairedCase",
+    "E07RunResult",
     "StorageGridSpec",
     "align_buoy_from_public_radars",
     "audit_50m_100m_equivalence",
@@ -101,7 +115,9 @@ __all__ = [
     "compare_e04_runs",
     "compare_e05_runs",
     "compare_e06_runs",
+    "compare_e07_runs",
     "compute_anchor_pointing_loss_upper_bound",
+    "compute_probe_baseline_and_innovation",
     "decide_alignment_from_public_radar",
     "deserialize_public_observation",
     "evaluate_e02_trajectory",
@@ -115,6 +131,7 @@ __all__ = [
     "load_e04_config",
     "load_e05_config",
     "load_e06_config",
+    "load_e07_config",
     "mask_step0_target_observations",
     "paired_decay_comparison",
     "predict_from_public_history",
@@ -125,6 +142,7 @@ __all__ = [
     "run_e05",
     "run_e05_group",
     "run_e06",
+    "run_e07",
     "run_information_study",
     "run_study",
     "select_service_cell_public",
@@ -134,4 +152,6 @@ __all__ = [
     "verify_e05_offline_selection",
     "verify_e06_masked_offline_replay",
     "verify_e06_visible_against_e05_baseline",
+    "verify_e06_visible_csv_against_e05_baseline",
+    "verify_e07_offline_replay",
 ]
