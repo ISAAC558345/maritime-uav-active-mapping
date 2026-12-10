@@ -1,0 +1,188 @@
+# E05-v1: Paired Direct vs Detour On-Time Weighted Delivery Configuration.
+# Strictly inherits all E04 physical, noise, link, antenna, slot, 0 dB SNR
+# threshold, and buoy anchor parameters (100 m physical grid, buoy drift
+# radius=15 m, sigma=6 m, tau=60 s, other_loss=35 dB, residual_sigma=4 dB,
+# residual_length=200 m, residual_tau=60 s). Uses independent world seeds
+# 100..599 (disjoint from E01-E04 seeds 0..99). No parameter is tuned to
+# favor either group.
+
+task_version: E05-v1
+experiment_id: E05
+description: >-
+  Paired two-UAV mechanism experiment comparing direct-with-en-route-probe
+  against detour-with-advance-probe on a 100 m grid over steps 0..7. Both
+  groups probe buoy_target at step 0, share public summaries at t=16 s, run
+  the identical public selector for UAV-1 service cell P=(1,8) vs Q=(2,9),
+  and use same-frame radar scanning and receive beam alignment during actual
+  packet collection.
+
+seeds:
+  start: 100
+  count: 500
+
+bootstrap:
+  resamples: 10000
+  confidence_level: 0.95
+  seed: 202601
+
+evaluation:
+  target_buoy_id: buoy_target
+  other_buoy_id: buoy_other
+  target_packet_id: pkt_target
+  other_packet_id: pkt_other
+  uav0_id: uav_0
+  uav1_id: uav_1
+  horizon_steps: 8
+  selection_time_s: 16.0
+  uav1_collect_time_s: 30.0
+  uav0_start_cell: {row: 2, col: 8}
+  uav1_start_cell: {row: 1, col: 9}
+  uav0_direct_probe_cell: {row: 3, col: 8}
+  uav0_detour_probe_cell: {row: 1, col: 8}
+  uav0_service_cell: {row: 5, col: 8}
+  candidate_p_cell: {row: 1, col: 8}
+  candidate_q_cell: {row: 2, col: 9}
+  uav1_move_to_p: west
+  uav1_move_to_q: south
+  uav0_direct_moves: [south, south, south]
+  uav0_detour_moves: [north, south, south, south, south]
+  uav1_deadline_step: 2
+  primary_deadline_id: deadline_5
+  deadlines:
+    - id: deadline_5
+      label: 主场景 (一号机截止步 5)
+      uav0_deadline_step: 5
+      uav1_deadline_step: 2
+    - id: deadline_7
+      label: 宽松对照 (一号机截止步 7)
+      uav0_deadline_step: 7
+      uav1_deadline_step: 2
+
+base_scenario:
+  mode: mission
+  stage: e05_detour_delivery
+  debug_suggestion: false
+  research_result: true
+  placement: post_takeoff_motion_snapshot
+  battery_placeholder_meaning: >-
+    Opaque stage-1 resource token copied unchanged. It is not watt-hours,
+    state of charge, or a consumed physical quantity.
+  scenario:
+    name: e05_detour_delivery
+    grid_rows: 11
+    grid_cols: 11
+    max_motion_steps: 8
+    seed: 100
+    battery_placeholder: 1.0
+    shore_base_cell: {row: 0, col: 0}
+    blocked_cells: []
+    uavs:
+      - {id: uav_0, row: 2, col: 8}
+      - {id: uav_1, row: 1, col: 9}
+    direct_route: [[2, 8], [3, 8], [4, 8], [5, 8]]
+    refresh_route: [[2, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8]]
+  physics:
+    space:
+      cell_size_m: 100.0
+      origin_x_m: 0.0
+      origin_y_m: 0.0
+      altitude_m: 50.0
+      shore_antenna_height_m: 15.0
+      buoy_antenna_height_m: 2.0
+    timing:
+      ground_speed_mps: 10.0
+      sense_duration_s: 2.0
+      communicate_duration_s: 4.0
+      max_physics_dt_s: 1.0
+    limits:
+      max_airspeed_mps: 30.0
+    wind:
+      mean_east_mps: 0.0
+      mean_north_mps: 0.0
+      sigma_mps: 0.5
+      length_m: 200.0
+      tau_s: 30.0
+    buoys:
+      radius_m: 15.0
+      sigma_m: 6.0
+      tau_s: 60.0
+      items:
+        - {id: buoy_target, anchor_cell: {row: 5, col: 5}}
+        - {id: buoy_other, anchor_cell: {row: 9, col: 9}}
+    propulsion:
+      source: zeng_table_i_rounded_area
+      weight_n: 100.0
+      profile_drag_coefficient: 0.012
+      induced_correction: 0.1
+      air_density_kgpm3: 1.225
+      rotor_disk_area_m2: 0.79
+      solidity: 0.05
+      tip_speed_mps: 200.0
+      fuselage_drag_ratio: 0.3
+    links:
+      min_distance_m: 1.0
+      max_distance_m: 100000.0
+      buoy_to_uav:
+        frequency_hz: 2.4e+9
+        bandwidth_hz: 1.0e+6
+        tx_power_dbm: 20.0
+        tx_gain_dbi: 2.0
+        rx_gain_dbi: 8.0
+        noise_figure_db: 5.0
+        temperature_k: 290.0
+        beta_rad: 0.5
+        attenuation_max_db: 20.0
+        other_loss_db: 35.0
+        residual_sigma_db: 4.0
+        residual_length_m: 200.0
+        residual_tau_s: 60.0
+      uav_to_shore:
+        frequency_hz: 2.4e+9
+        bandwidth_hz: 1.0e+6
+        tx_power_dbm: 23.0
+        tx_gain_dbi: 8.0
+        rx_gain_dbi: 8.0
+        noise_figure_db: 5.0
+        temperature_k: 290.0
+        beta_rad: 0.5
+        attenuation_max_db: 20.0
+        other_loss_db: 0.0
+        residual_sigma_db: 0.0
+        residual_length_m: 200.0
+        residual_tau_s: 30.0
+    risk:
+      mission_risk_limit: 0.01
+      survivor_conditional_risk_limit: null
+  mission:
+    bit_rate_bps: 100.0
+    snr_threshold_db: 0.0
+    pilot_request_s: 0.2
+    pilot_response_s: 0.2
+    control_summary_s: 0.2
+    sensor_power_w: 5.0
+    comm_device_power_w: 4.0
+    uav_rf_power_w: 2.0
+    buoy_tx_power_w: 1.0
+    buoy_energy_j: 10000.0
+    wind_noise_mps: 0.3
+    radar_range_noise_m: 1.5
+    radar_azimuth_noise_rad: 0.005
+    pilot_noise_db: 1.0
+    radar_max_slant_range_m: 650.0
+    radar_min_horizontal_m: 1.0e-6
+    sample_offset_s: 0.0
+    slots:
+      - {uav_id: uav_0, duration_s: 2.0}
+      - {uav_id: uav_1, duration_s: 2.0}
+    packets:
+      - id: pkt_target
+        buoy_id: buoy_target
+        size_bits: 100
+        importance: 1.0
+        deadline_step: 2
+      - id: pkt_other
+        buoy_id: buoy_other
+        size_bits: 100
+        importance: 1.0
+        deadline_step: 5
+    candidate_routes: []

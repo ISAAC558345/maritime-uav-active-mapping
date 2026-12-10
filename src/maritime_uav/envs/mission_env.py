@@ -113,6 +113,11 @@ from maritime_uav.sensing.transfer import (
 _PHASE_INDEX = {"move": 0, "sense": 1, "communicate": 2}
 _SENSE_ACTIVE = {SenseRequest.RADAR, SenseRequest.WIND, SenseRequest.PILOT}
 
+RxAimResolver = Callable[
+    [str, str, GridCoord, float, tuple[Observation, ...]],
+    tuple[float, float, float] | None,
+]
+
 
 @dataclass(frozen=True, slots=True)
 class CommEvent:
@@ -229,7 +234,12 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
             raise TypeError("action must be a JointAction")
         return self._mission_reasons(action)
 
-    def step(self, action: JointAction) -> EnvironmentStep:
+    def step(
+        self,
+        action: JointAction,
+        *,
+        rx_aim_resolver: RxAimResolver | None = None,
+    ) -> EnvironmentStep:
         """Trial the phased step, then commit it or leave every ledger unchanged."""
 
         reasons = self.check_action(action)
@@ -246,7 +256,9 @@ class PhasedMissionEnv(PhysicalMaritimeEnv):
             obs_radar=clone_generator(self._obs_radar),
             obs_pilot=clone_generator(self._obs_pilot),
         )
-        outcome = run_phased_transition(self, action, trial, step_index)
+        outcome = run_phased_transition(
+            self, action, trial, step_index, rx_aim_resolver=rx_aim_resolver
+        )
         updated = _add_energy(self._cumulative_energy, outcome.energy)
         require_finite_outcome(outcome, updated)
         self._commit_motion(action, outcome.failed_phase, outcome.packets)
@@ -554,7 +566,14 @@ class _Outcome:
     sample_contexts: tuple[SampleContext, ...] = ()
 
 
-def run_phased_transition(host: object, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
+def run_phased_transition(
+    host: object,
+    action: JointAction,
+    trial: _Trial,
+    step_index: int,
+    *,
+    rx_aim_resolver: RxAimResolver | None = None,
+) -> _Outcome:
     """Run one mission transition on an independent trial.
 
     ``host`` supplies the scenario, the vehicles, and the motion rules. The
@@ -562,10 +581,17 @@ def run_phased_transition(host: object, action: JointAction, trial: _Trial, step
     only ``trial``.
     """
 
-    return _execute(host, action, trial, step_index)
+    return _execute(host, action, trial, step_index, rx_aim_resolver=rx_aim_resolver)
 
 
-def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -> _Outcome:
+def _execute(
+    env: object,
+    action: JointAction,
+    trial: _Trial,
+    step_index: int,
+    *,
+    rx_aim_resolver: RxAimResolver | None = None,
+) -> _Outcome:
     motions = _active_motions(env, action)
     by_action = {item.uav_id: item for item in action.actions}
     buckets = {uav_id: [0.0, 0.0, 0.0] for uav_id in env._scenario.uav_ids}
@@ -587,6 +613,7 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
         env, trial, motions, "sense", buckets, sensor, comm, failed, failed_at,
         failure_infos, by_action, step_index, observations,
     )
+    sense_visible_obs = tuple(item for item in observations if item.observer_id not in failed)
     _communicate(
         env,
         trial,
@@ -603,6 +630,8 @@ def _execute(env: object, action: JointAction, trial: _Trial, step_index: int) -
         events,
         links,
         step_index,
+        sense_visible_obs=sense_visible_obs,
+        rx_aim_resolver=rx_aim_resolver,
     )
     kept = tuple(item for item in observations if item.observer_id not in failed)
     kept_ids = {item.observation_id for item in kept}
@@ -755,6 +784,9 @@ def _communicate(
     events: list[CommEvent],
     links: list[LinkDiagnostic],
     step_index: int,
+    *,
+    sense_visible_obs: tuple[Observation, ...] = (),
+    rx_aim_resolver: RxAimResolver | None = None,
 ) -> None:
     comm_start = trial.world.time_s
     starts: list[tuple[float, object]] = []
@@ -769,6 +801,8 @@ def _communicate(
         _capture_slots(
             env, trial, motions, by_action, starts, opened, scheduled, failed,
             links, comm_start, 0.0,
+            sense_visible_obs=sense_visible_obs,
+            rx_aim_resolver=rx_aim_resolver,
         )
     else:
         for index, dt_s in enumerate(pieces):
@@ -778,6 +812,8 @@ def _communicate(
             _capture_slots(
                 env, trial, motions, by_action, starts, opened, scheduled, failed,
                 links, trial.world.time_s, dt_s, blocked,
+                sense_visible_obs=sense_visible_obs,
+                rx_aim_resolver=rx_aim_resolver,
             )
             _substep(
                 env, trial, motions, "communicate", index, len(pieces), dt_s,
@@ -801,6 +837,9 @@ def _capture_slots(
     now: float,
     dt_s: float,
     blocked: set[str] | None = None,
+    *,
+    sense_visible_obs: tuple[Observation, ...] = (),
+    rx_aim_resolver: RxAimResolver | None = None,
 ) -> None:
     """Read each slot's channel when its configured start is reached.
 
@@ -818,7 +857,15 @@ def _capture_slots(
         if slot.uav_id in refused or slot.uav_id not in motions_by_id:
             continue
         motion = motions_by_id[slot.uav_id]
-        asks, resolve = _asks(env, trial, motion, by_action[slot.uav_id], links)
+        asks, resolve = _asks(
+            env,
+            trial,
+            motion,
+            by_action[slot.uav_id],
+            links,
+            sense_visible_obs=sense_visible_obs,
+            rx_aim_resolver=rx_aim_resolver,
+        )
         scheduled.append(
             _OpenedSlot(
                 uav_id=slot.uav_id,
@@ -1102,6 +1149,9 @@ def _asks(
     motion: ResolvedMotion,
     action: UAVAction,
     links: list[LinkDiagnostic],
+    *,
+    sense_visible_obs: tuple[Observation, ...] = (),
+    rx_aim_resolver: RxAimResolver | None = None,
 ) -> tuple[tuple[TransferAsk, ...], Callable[[TransferAsk], tuple[float | None, bool]]]:
     """Schedule asks and freeze the slot-open geometry without evaluating it.
 
@@ -1113,9 +1163,31 @@ def _asks(
     packets = {item.packet_id: item for item in trial.packets}
     asks: list[TransferAsk] = []
     saved: dict[int, _SavedLink] = {}
+    local_sense_obs = tuple(
+        item for item in sense_visible_obs if item.observer_id == motion.uav_id
+    )
 
     def schedule(ask: TransferAsk, direction: str, remote_id: str) -> None:
-        saved[id(ask)] = _save_link(trial.world, motion, direction, remote_id)
+        rx_aim_override: tuple[float, float, float] | None = None
+        if (
+            direction == "buoy_to_uav"
+            and ask.kind == "collect"
+            and rx_aim_resolver is not None
+        ):
+            rx_aim_override = rx_aim_resolver(
+                motion.uav_id,
+                remote_id,
+                motion.end,
+                trial.world.time_s,
+                local_sense_obs,
+            )
+        saved[id(ask)] = _save_link(
+            trial.world,
+            motion,
+            direction,
+            remote_id,
+            rx_aim_override=rx_aim_override,
+        )
         asks.append(ask)
 
     pilot = action.pilot_buoy_id if type(action.pilot_buoy_id) is str else None
@@ -1217,6 +1289,8 @@ def _save_link(
     motion: ResolvedMotion,
     direction: str,
     remote_id: str,
+    *,
+    rx_aim_override: tuple[float, float, float] | None = None,
 ) -> _SavedLink:
     cell_index = world.cell_index(motion.end)
     if direction == "buoy_to_uav":
@@ -1224,7 +1298,23 @@ def _save_link(
         tx_xyz = buoy.position_m()
         rx_xyz = world.uav_xyz(motion.end)
         tx_aim = None
-        rx_aim = (buoy.anchor_x_m, buoy.anchor_y_m, buoy.antenna_height_m)
+        if rx_aim_override is None:
+            rx_aim = (buoy.anchor_x_m, buoy.anchor_y_m, buoy.antenna_height_m)
+        else:
+            if len(rx_aim_override) != 3 or not all(
+                isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(float(val))
+                for val in rx_aim_override
+            ):
+                raise PhysicalStateError(
+                    f"rx_aim_override is not usable:{motion.uav_id}:{remote_id}"
+                )
+            rx_aim = (
+                float(rx_aim_override[0]),
+                float(rx_aim_override[1]),
+                float(rx_aim_override[2]),
+            )
         link = world.buoy_link
         transmitter = LinkEnd("buoy", buoy.buoy_id)
         receiver = LinkEnd("uav", motion.uav_id)
