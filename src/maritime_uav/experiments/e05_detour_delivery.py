@@ -1,4 +1,4 @@
-"""E05-v1: Paired direct vs detour on-time weighted delivery mechanism study.
+"""E05-v1.1: Paired direct vs detour on-time weighted delivery mechanism study.
 
 Compares two fixed UAV-0 first-leg trajectories over the same exogenous world
 (seeds 100..599, 100 m physical grid, steps 0..7) under identical public
@@ -12,19 +12,23 @@ radar scanning + receive beam alignment inside ``PhasedMissionEnv``:
   -> (4,8) -> (5,8)`` (500 m, 50 s flight; probes ``buoy_target`` at
   ``P=(1,8)`` on step 0; reaches ``(5,8)`` on step 4, earliest upload step 5).
 
-UAV-1 starts at ``(1,9)``, stays passive on step 0, receives the 16 s shore
-selection between ``P=(1,8)`` and ``Q=(2,9)`` (both 100 m flight, both 500 m
-horizontal from ``buoy_target`` anchor ``(5,5)``), moves there on step 1,
-scans with radar at 26 s (available 28 s), aligns receive beam at 30 s, and
-attempts collection of ``pkt_target`` (deadline step 2).
+Revision E05-v1.1 preserves all physics, routes, observations, and delivery
+accounting from E05-v1 (frozen commit ``58280572ec8956230c9e07f7fb45cf29bf348aeb``)
+while separating physical link diagnostics (``CommEvent``) from public noisy
+observations (``Observation.value``), exporting machine-readable step-0 public
+observation records (``selection_observations.jsonl``), and providing an
+offline verifier that reconstructs all 2,000 service-cell selections strictly
+from exported public observations and the public prior.
 """
 
 from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import math
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -71,6 +75,11 @@ from maritime_uav.physics.world import PhysicalSnapshot
 from maritime_uav.sensing.transfer import RESULT_SUCCESS
 
 GROUP_IDS: tuple[str, ...] = ("direct", "detour")
+E05_V1_BASELINE_COMMIT = "58280572ec8956230c9e07f7fb45cf29bf348aeb"
+SHORE_SUMMARY_AVAILABILITY_BASIS = (
+    "step_0_end_decision_clock: T_m(10.0s)+T_s(2.0s)+T_c(4.0s)=16.0s; "
+    "PhasedMissionEnv emits step observations to the shared shore summary only at step commit"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,12 +174,14 @@ class PacketLedgerRecord:
     collect_attempts: int
     collected: bool
     collect_step: int | None
-    collect_time_s: float | None
+    collect_start_time_s: float | None
+    collect_end_time_s: float | None
     collect_snr_db: float | None
     upload_attempts: int
     delivered_on_time: bool
     delivery_step: int | None
-    delivery_time_s: float | None
+    upload_start_time_s: float | None
+    delivery_complete_time_s: float | None
     upload_snr_db: float | None
     duplicate_upload_attempts: int
     final_location: str
@@ -187,12 +198,30 @@ class GroupRunRecord:
     deadline_id: str
     seed: int
     probe_cell: GridCoord
-    step0_radar_received: bool
-    step0_pilot_received: bool
-    step0_pilot_result: str
-    step0_pilot_snr_db: float | None
-    step0_pilot_sample_time_s: float | None
-    step0_pilot_received_time_s: float | None
+    # Physical pilot attempt diagnostics (from CommEvent)
+    step0_pilot_attempt_result: str
+    step0_pilot_diag_snr_db: float | None
+    step0_pilot_attempt_start_s: float | None
+    step0_pilot_attempt_end_s: float | None
+    # Public noisy pilot observation (from Observation; strictly None when missing)
+    step0_pilot_obs_received: bool
+    step0_pilot_obs_id: str
+    step0_pilot_obs_noisy_snr_db: float | None
+    step0_pilot_obs_sample_time_s: float | None
+    step0_pilot_obs_received_time_s: float | None
+    # Public noisy target radar observation (from Observation)
+    step0_target_radar_obs_received: bool
+    step0_target_radar_obs_id: str
+    step0_target_radar_sample_time_s: float | None
+    step0_target_radar_received_time_s: float | None
+    step0_target_radar_noisy_slant_range_m: float | None
+    step0_target_radar_noisy_azimuth_rad: float | None
+    # Step-0 shore summary availability & exact emitted batch
+    step0_shore_summary_available_time_s: float
+    step0_emitted_observations: tuple[Observation, ...]
+    step0_emitted_obs_ids: tuple[str, ...]
+    step0_shore_available_obs_ids: tuple[str, ...]
+    step0_selector_used_obs_ids: tuple[str, ...]
     decision: ServiceCellDecision
     uav0_flight_distance_m: float
     uav1_flight_distance_m: float
@@ -230,7 +259,7 @@ class GroupRunRecord:
 
 @dataclass(frozen=True, slots=True)
 class E05PairedCase:
-    """One paired E05 row for ``(deadline_id, seed)`` comparing direct vs detour."""
+    """One paired E05-v1.1 row for ``(deadline_id, seed)`` comparing direct vs detour."""
 
     case_id: str
     deadline_id: str
@@ -239,13 +268,27 @@ class E05PairedCase:
     uav1_deadline_step: int
     horizon_steps: int
     # Direct group
+    direct_selection_record_key: str
     direct_probe_cell: str
-    direct_step0_radar_received: bool
-    direct_step0_pilot_received: bool
-    direct_step0_pilot_result: str
-    direct_step0_pilot_snr_db: float | None
-    direct_step0_pilot_sample_time_s: float | None
-    direct_step0_pilot_received_time_s: float | None
+    direct_step0_pilot_attempt_result: str
+    direct_step0_pilot_diag_snr_db: float | None
+    direct_step0_pilot_attempt_start_s: float | None
+    direct_step0_pilot_attempt_end_s: float | None
+    direct_step0_pilot_obs_received: bool
+    direct_step0_pilot_obs_id: str
+    direct_step0_pilot_obs_noisy_snr_db: float | None
+    direct_step0_pilot_obs_sample_time_s: float | None
+    direct_step0_pilot_obs_received_time_s: float | None
+    direct_step0_target_radar_obs_received: bool
+    direct_step0_target_radar_obs_id: str
+    direct_step0_target_radar_sample_time_s: float | None
+    direct_step0_target_radar_received_time_s: float | None
+    direct_step0_target_radar_noisy_slant_range_m: float | None
+    direct_step0_target_radar_noisy_azimuth_rad: float | None
+    direct_step0_shore_summary_available_time_s: float
+    direct_step0_emitted_obs_ids: str
+    direct_step0_shore_available_obs_ids: str
+    direct_step0_selector_used_obs_ids: str
     direct_residual_mean_P_db: float
     direct_residual_mean_Q_db: float
     direct_score_P_db: float
@@ -262,12 +305,14 @@ class E05PairedCase:
     direct_target_collect_attempts: int
     direct_target_collected: bool
     direct_target_collect_step: int | None
-    direct_target_collect_time_s: float | None
+    direct_target_collect_start_time_s: float | None
+    direct_target_collect_end_time_s: float | None
     direct_target_collect_snr_db: float | None
     direct_target_upload_attempts: int
     direct_target_delivered_on_time: bool
     direct_target_delivery_step: int | None
-    direct_target_delivery_time_s: float | None
+    direct_target_upload_start_time_s: float | None
+    direct_target_delivery_complete_time_s: float | None
     direct_target_upload_snr_db: float | None
     direct_target_final_location: str
     direct_target_expired: bool
@@ -275,12 +320,14 @@ class E05PairedCase:
     direct_other_collect_attempts: int
     direct_other_collected: bool
     direct_other_collect_step: int | None
-    direct_other_collect_time_s: float | None
+    direct_other_collect_start_time_s: float | None
+    direct_other_collect_end_time_s: float | None
     direct_other_collect_snr_db: float | None
     direct_other_upload_attempts: int
     direct_other_delivered_on_time: bool
     direct_other_delivery_step: int | None
-    direct_other_delivery_time_s: float | None
+    direct_other_upload_start_time_s: float | None
+    direct_other_delivery_complete_time_s: float | None
     direct_other_upload_snr_db: float | None
     direct_other_final_location: str
     direct_other_expired: bool
@@ -302,13 +349,27 @@ class E05PairedCase:
     direct_propulsion_reconciled: bool
     direct_any_flight_failure: bool
     # Detour group
+    detour_selection_record_key: str
     detour_probe_cell: str
-    detour_step0_radar_received: bool
-    detour_step0_pilot_received: bool
-    detour_step0_pilot_result: str
-    detour_step0_pilot_snr_db: float | None
-    detour_step0_pilot_sample_time_s: float | None
-    detour_step0_pilot_received_time_s: float | None
+    detour_step0_pilot_attempt_result: str
+    detour_step0_pilot_diag_snr_db: float | None
+    detour_step0_pilot_attempt_start_s: float | None
+    detour_step0_pilot_attempt_end_s: float | None
+    detour_step0_pilot_obs_received: bool
+    detour_step0_pilot_obs_id: str
+    detour_step0_pilot_obs_noisy_snr_db: float | None
+    detour_step0_pilot_obs_sample_time_s: float | None
+    detour_step0_pilot_obs_received_time_s: float | None
+    detour_step0_target_radar_obs_received: bool
+    detour_step0_target_radar_obs_id: str
+    detour_step0_target_radar_sample_time_s: float | None
+    detour_step0_target_radar_received_time_s: float | None
+    detour_step0_target_radar_noisy_slant_range_m: float | None
+    detour_step0_target_radar_noisy_azimuth_rad: float | None
+    detour_step0_shore_summary_available_time_s: float
+    detour_step0_emitted_obs_ids: str
+    detour_step0_shore_available_obs_ids: str
+    detour_step0_selector_used_obs_ids: str
     detour_residual_mean_P_db: float
     detour_residual_mean_Q_db: float
     detour_score_P_db: float
@@ -325,12 +386,14 @@ class E05PairedCase:
     detour_target_collect_attempts: int
     detour_target_collected: bool
     detour_target_collect_step: int | None
-    detour_target_collect_time_s: float | None
+    detour_target_collect_start_time_s: float | None
+    detour_target_collect_end_time_s: float | None
     detour_target_collect_snr_db: float | None
     detour_target_upload_attempts: int
     detour_target_delivered_on_time: bool
     detour_target_delivery_step: int | None
-    detour_target_delivery_time_s: float | None
+    detour_target_upload_start_time_s: float | None
+    detour_target_delivery_complete_time_s: float | None
     detour_target_upload_snr_db: float | None
     detour_target_final_location: str
     detour_target_expired: bool
@@ -338,12 +401,14 @@ class E05PairedCase:
     detour_other_collect_attempts: int
     detour_other_collected: bool
     detour_other_collect_step: int | None
-    detour_other_collect_time_s: float | None
+    detour_other_collect_start_time_s: float | None
+    detour_other_collect_end_time_s: float | None
     detour_other_collect_snr_db: float | None
     detour_other_upload_attempts: int
     detour_other_delivered_on_time: bool
     detour_other_delivery_step: int | None
-    detour_other_delivery_time_s: float | None
+    detour_other_upload_start_time_s: float | None
+    detour_other_delivery_complete_time_s: float | None
     detour_other_upload_snr_db: float | None
     detour_other_final_location: str
     detour_other_expired: bool
@@ -407,13 +472,27 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "uav1_deadline_step",
     "horizon_steps",
     # Direct
+    "direct_selection_record_key",
     "direct_probe_cell",
-    "direct_step0_radar_received",
-    "direct_step0_pilot_received",
-    "direct_step0_pilot_result",
-    "direct_step0_pilot_snr_db",
-    "direct_step0_pilot_sample_time_s",
-    "direct_step0_pilot_received_time_s",
+    "direct_step0_pilot_attempt_result",
+    "direct_step0_pilot_diag_snr_db",
+    "direct_step0_pilot_attempt_start_s",
+    "direct_step0_pilot_attempt_end_s",
+    "direct_step0_pilot_obs_received",
+    "direct_step0_pilot_obs_id",
+    "direct_step0_pilot_obs_noisy_snr_db",
+    "direct_step0_pilot_obs_sample_time_s",
+    "direct_step0_pilot_obs_received_time_s",
+    "direct_step0_target_radar_obs_received",
+    "direct_step0_target_radar_obs_id",
+    "direct_step0_target_radar_sample_time_s",
+    "direct_step0_target_radar_received_time_s",
+    "direct_step0_target_radar_noisy_slant_range_m",
+    "direct_step0_target_radar_noisy_azimuth_rad",
+    "direct_step0_shore_summary_available_time_s",
+    "direct_step0_emitted_obs_ids",
+    "direct_step0_shore_available_obs_ids",
+    "direct_step0_selector_used_obs_ids",
     "direct_residual_mean_P_db",
     "direct_residual_mean_Q_db",
     "direct_score_P_db",
@@ -430,12 +509,14 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "direct_target_collect_attempts",
     "direct_target_collected",
     "direct_target_collect_step",
-    "direct_target_collect_time_s",
+    "direct_target_collect_start_time_s",
+    "direct_target_collect_end_time_s",
     "direct_target_collect_snr_db",
     "direct_target_upload_attempts",
     "direct_target_delivered_on_time",
     "direct_target_delivery_step",
-    "direct_target_delivery_time_s",
+    "direct_target_upload_start_time_s",
+    "direct_target_delivery_complete_time_s",
     "direct_target_upload_snr_db",
     "direct_target_final_location",
     "direct_target_expired",
@@ -443,12 +524,14 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "direct_other_collect_attempts",
     "direct_other_collected",
     "direct_other_collect_step",
-    "direct_other_collect_time_s",
+    "direct_other_collect_start_time_s",
+    "direct_other_collect_end_time_s",
     "direct_other_collect_snr_db",
     "direct_other_upload_attempts",
     "direct_other_delivered_on_time",
     "direct_other_delivery_step",
-    "direct_other_delivery_time_s",
+    "direct_other_upload_start_time_s",
+    "direct_other_delivery_complete_time_s",
     "direct_other_upload_snr_db",
     "direct_other_final_location",
     "direct_other_expired",
@@ -470,13 +553,27 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "direct_propulsion_reconciled",
     "direct_any_flight_failure",
     # Detour
+    "detour_selection_record_key",
     "detour_probe_cell",
-    "detour_step0_radar_received",
-    "detour_step0_pilot_received",
-    "detour_step0_pilot_result",
-    "detour_step0_pilot_snr_db",
-    "detour_step0_pilot_sample_time_s",
-    "detour_step0_pilot_received_time_s",
+    "detour_step0_pilot_attempt_result",
+    "detour_step0_pilot_diag_snr_db",
+    "detour_step0_pilot_attempt_start_s",
+    "detour_step0_pilot_attempt_end_s",
+    "detour_step0_pilot_obs_received",
+    "detour_step0_pilot_obs_id",
+    "detour_step0_pilot_obs_noisy_snr_db",
+    "detour_step0_pilot_obs_sample_time_s",
+    "detour_step0_pilot_obs_received_time_s",
+    "detour_step0_target_radar_obs_received",
+    "detour_step0_target_radar_obs_id",
+    "detour_step0_target_radar_sample_time_s",
+    "detour_step0_target_radar_received_time_s",
+    "detour_step0_target_radar_noisy_slant_range_m",
+    "detour_step0_target_radar_noisy_azimuth_rad",
+    "detour_step0_shore_summary_available_time_s",
+    "detour_step0_emitted_obs_ids",
+    "detour_step0_shore_available_obs_ids",
+    "detour_step0_selector_used_obs_ids",
     "detour_residual_mean_P_db",
     "detour_residual_mean_Q_db",
     "detour_score_P_db",
@@ -493,12 +590,14 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "detour_target_collect_attempts",
     "detour_target_collected",
     "detour_target_collect_step",
-    "detour_target_collect_time_s",
+    "detour_target_collect_start_time_s",
+    "detour_target_collect_end_time_s",
     "detour_target_collect_snr_db",
     "detour_target_upload_attempts",
     "detour_target_delivered_on_time",
     "detour_target_delivery_step",
-    "detour_target_delivery_time_s",
+    "detour_target_upload_start_time_s",
+    "detour_target_delivery_complete_time_s",
     "detour_target_upload_snr_db",
     "detour_target_final_location",
     "detour_target_expired",
@@ -506,12 +605,14 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
     "detour_other_collect_attempts",
     "detour_other_collected",
     "detour_other_collect_step",
-    "detour_other_collect_time_s",
+    "detour_other_collect_start_time_s",
+    "detour_other_collect_end_time_s",
     "detour_other_collect_snr_db",
     "detour_other_upload_attempts",
     "detour_other_delivered_on_time",
     "detour_other_delivery_step",
-    "detour_other_delivery_time_s",
+    "detour_other_upload_start_time_s",
+    "detour_other_delivery_complete_time_s",
     "detour_other_upload_snr_db",
     "detour_other_final_location",
     "detour_other_expired",
@@ -558,10 +659,11 @@ E05_PAIRED_CSV_FIELDS: tuple[str, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class E05RunResult:
-    """In-memory result of a complete E05 run."""
+    """In-memory result of a complete E05-v1.1 run."""
 
     config: E05Config
     cases: tuple[E05PairedCase, ...]
+    selection_records: tuple[dict[str, Any], ...]
     summary: dict[str, Any]
 
 
@@ -586,6 +688,157 @@ def _uav_action(
         pilot_buoy_id=pilot_buoy_id,
         upload_packet_ids=upload_packet_ids,
     )
+
+
+def serialize_public_observation(
+    obs: Observation,
+    *,
+    shore_summary_available_time_s: float = 16.0,
+) -> dict[str, Any]:
+    """Serialize one public ``Observation`` losslessly for JSONL export."""
+
+    value_list = [float(v) for v in obs.value]
+    if obs.source is ObservationSource.RADAR and len(value_list) == 2:
+        value_fields: dict[str, float] = {
+            "slant_range_m": value_list[0],
+            "azimuth_rad": value_list[1],
+        }
+        value_units = ["m", "rad"]
+        rx_note = (
+            "env_interface_actual_value_is_null_for_radar; "
+            f"available_at_shore_summary_time_s={shore_summary_available_time_s:.1f}"
+        )
+    elif obs.source is ObservationSource.COMM_PILOT and len(value_list) == 1:
+        value_fields = {"noisy_snr_db": value_list[0]}
+        value_units = ["dB"]
+        rx_note = (
+            f"pilot_rx_complete_time_s={obs.received_time_s}; "
+            f"shore_summary_available_time_s={shore_summary_available_time_s:.1f}"
+        )
+    elif obs.source is ObservationSource.AIRBORNE_SENSOR and len(value_list) == 2:
+        value_fields = {"wind_east_mps": value_list[0], "wind_north_mps": value_list[1]}
+        value_units = ["m/s", "m/s"]
+        rx_note = (
+            f"airborne_sensor_received_time_s={obs.received_time_s}; "
+            f"shore_summary_available_time_s={shore_summary_available_time_s:.1f}"
+        )
+    else:
+        value_fields = {f"v{i}": v for i, v in enumerate(value_list)}
+        value_units = []
+        rx_note = f"shore_summary_available_time_s={shore_summary_available_time_s:.1f}"
+
+    return {
+        "observation_id": obs.observation_id,
+        "step": int(obs.step),
+        "time_s": None if obs.time_s is None else float(obs.time_s),
+        "received_time_s": None if obs.received_time_s is None else float(obs.received_time_s),
+        "received_time_interface_note": rx_note,
+        "shore_summary_available_time_s": float(shore_summary_available_time_s),
+        "source": obs.source.value,
+        "observer_id": obs.observer_id,
+        "subject_id": obs.subject_id,
+        "layer": obs.layer.value,
+        "observer_cell": (
+            None
+            if obs.observer_cell is None
+            else {"row": int(obs.observer_cell.row), "col": int(obs.observer_cell.col)}
+        ),
+        "link_direction": obs.link_direction,
+        "transmitter_kind": obs.transmitter_kind,
+        "transmitter_id": obs.transmitter_id,
+        "receiver_kind": obs.receiver_kind,
+        "receiver_id": obs.receiver_id,
+        "value": value_list,
+        "value_fields": value_fields,
+        "value_units": value_units,
+    }
+
+
+def deserialize_public_observation(payload: Mapping[str, Any]) -> Observation:
+    """Reconstruct a lossless ``Observation`` from its JSONL dictionary."""
+
+    cell_raw = payload.get("observer_cell")
+    observer_cell = (
+        None
+        if cell_raw is None
+        else GridCoord(int(cell_raw["row"]), int(cell_raw["col"]))
+    )
+    time_raw = payload.get("time_s")
+    rx_raw = payload.get("received_time_s")
+    return Observation(
+        observation_id=str(payload["observation_id"]),
+        step=int(payload["step"]),
+        time_s=None if time_raw is None else float(time_raw),
+        source=ObservationSource(str(payload["source"])),
+        observer_id=str(payload["observer_id"]),
+        subject_id=str(payload["subject_id"]),
+        layer=MapLayerKind(str(payload["layer"])),
+        value=tuple(float(v) for v in payload["value"]),
+        observer_cell=observer_cell,
+        link_direction=payload.get("link_direction"),
+        transmitter_kind=payload.get("transmitter_kind"),
+        transmitter_id=payload.get("transmitter_id"),
+        receiver_kind=payload.get("receiver_kind"),
+        receiver_id=payload.get("receiver_id"),
+        received_time_s=None if rx_raw is None else float(rx_raw),
+    )
+
+
+def _canonical_step0_payload(
+    config: E05Config,
+    record: GroupRunRecord,
+) -> dict[str, Any]:
+    """Build canonical step-0 public observation payload (excluding deadline metadata)."""
+
+    return {
+        "seed": int(record.seed),
+        "group_id": record.group_id,
+        "probe_cell": {"row": int(record.probe_cell.row), "col": int(record.probe_cell.col)},
+        "selection_time_s": float(config.selection_time_s),
+        "predict_time_s": float(config.uav1_collect_time_s),
+        "shore_summary_available_time_s": float(record.step0_shore_summary_available_time_s),
+        "shore_summary_availability_basis": SHORE_SUMMARY_AVAILABILITY_BASIS,
+        "pilot_attempt_diagnostic": {
+            "result": record.step0_pilot_attempt_result,
+            "diag_snr_db": record.step0_pilot_diag_snr_db,
+            "attempt_start_s": record.step0_pilot_attempt_start_s,
+            "attempt_end_s": record.step0_pilot_attempt_end_s,
+            "source_field": "CommEvent(kind='pilot')",
+        },
+        "pilot_public_observation_summary": {
+            "received": bool(record.step0_pilot_obs_received),
+            "observation_id": record.step0_pilot_obs_id if record.step0_pilot_obs_received else None,
+            "noisy_snr_db": record.step0_pilot_obs_noisy_snr_db,
+            "sample_time_s": record.step0_pilot_obs_sample_time_s,
+            "received_time_s": record.step0_pilot_obs_received_time_s,
+            "units": "dB" if record.step0_pilot_obs_received else None,
+        },
+        "target_radar_public_observation_summary": {
+            "received": bool(record.step0_target_radar_obs_received),
+            "observation_id": (
+                record.step0_target_radar_obs_id
+                if record.step0_target_radar_obs_received
+                else None
+            ),
+            "sample_time_s": record.step0_target_radar_sample_time_s,
+            "received_time_s": record.step0_target_radar_received_time_s,
+            "noisy_slant_range_m": record.step0_target_radar_noisy_slant_range_m,
+            "noisy_azimuth_rad": record.step0_target_radar_noisy_azimuth_rad,
+            "units": {"slant_range_m": "m", "azimuth_rad": "rad"}
+            if record.step0_target_radar_obs_received
+            else None,
+        },
+        "emitted_observation_ids": list(record.step0_emitted_obs_ids),
+        "shore_available_observation_ids": list(record.step0_shore_available_obs_ids),
+        "selector_used_observation_ids": list(record.step0_selector_used_obs_ids),
+        "observations": [
+            serialize_public_observation(
+                obs,
+                shore_summary_available_time_s=record.step0_shore_summary_available_time_s,
+            )
+            for obs in record.step0_emitted_observations
+        ],
+    }
 
 
 def load_e05_config(
@@ -955,7 +1208,7 @@ def _max_world_snapshot_diff(
     snaps_a: Sequence[PhysicalSnapshot],
     snaps_b: Sequence[PhysicalSnapshot],
 ) -> float:
-    """Maximum absolute difference across all exogenous physical processes at matching times."""
+    """Maximum absolute difference across all exogenous physical processes at step ends."""
 
     if len(snaps_a) != len(snaps_b):
         return float("inf")
@@ -1041,12 +1294,14 @@ def run_e05_group(
             "collect_attempts": 0,
             "collected": False,
             "collect_step": None,
-            "collect_time_s": None,
+            "collect_start_time_s": None,
+            "collect_end_time_s": None,
             "collect_snr_db": None,
             "upload_attempts": 0,
             "delivered_on_time": False,
             "delivery_step": None,
-            "delivery_time_s": None,
+            "upload_start_time_s": None,
+            "delivery_complete_time_s": None,
             "upload_snr_db": None,
             "duplicate_upload_attempts": 0,
             "weighted_bits_on_time": 0.0,
@@ -1058,10 +1313,28 @@ def run_e05_group(
     alignment_traces: list[AlignmentTrace] = []
     world_snapshots: list[PhysicalSnapshot] = []
 
-    step0_pilot_result = "not_attempted"
-    step0_pilot_snr_db: float | None = None
-    step0_pilot_sample_time_s: float | None = None
-    step0_pilot_received_time_s: float | None = None
+    # Step-0 physical diagnostic vs public observation fields
+    step0_pilot_attempt_result = "not_attempted"
+    step0_pilot_diag_snr_db: float | None = None
+    step0_pilot_attempt_start_s: float | None = None
+    step0_pilot_attempt_end_s: float | None = None
+
+    step0_pilot_obs_received = False
+    step0_pilot_obs_id = ""
+    step0_pilot_obs_noisy_snr_db: float | None = None
+    step0_pilot_obs_sample_time_s: float | None = None
+    step0_pilot_obs_received_time_s: float | None = None
+
+    step0_target_radar_obs_received = False
+    step0_target_radar_obs_id = ""
+    step0_target_radar_sample_time_s: float | None = None
+    step0_target_radar_received_time_s: float | None = None
+    step0_target_radar_noisy_slant_range_m: float | None = None
+    step0_target_radar_noisy_azimuth_rad: float | None = None
+
+    step0_emitted_observations: tuple[Observation, ...] = ()
+    step0_emitted_obs_ids: tuple[str, ...] = ()
+    step0_shore_available_obs_ids: tuple[str, ...] = ()
     decision: ServiceCellDecision | None = None
 
     uav0_flight_distance_m = 0.0
@@ -1105,7 +1378,6 @@ def run_e05_group(
         if not uav0_active and not uav1_active:
             break
 
-        # Build UAV-0 action
         actions_list: list[UAVAction] = []
         uav0_is_waiting = False
         uav1_is_waiting = False
@@ -1124,7 +1396,6 @@ def run_e05_group(
                         )
                     )
                 elif step_idx == uav0_arrive_step_target:
-                    # Arrives at (5,8) on this step -> attempt same-step collect with radar
                     if (
                         pkt_other.location is PacketLocation.AT_BUOY
                         and step_idx < pkt_other.deadline_step
@@ -1146,7 +1417,6 @@ def run_e05_group(
                         _uav_action(config.uav0_id, move0, sense=SenseRequest.NONE)
                     )
             else:
-                # Already at (5,8)
                 if (
                     pkt_other.location is PacketLocation.IN_UAV_CACHE
                     and pkt_other.holder_id == config.uav0_id
@@ -1173,6 +1443,8 @@ def run_e05_group(
                         )
                     )
                 else:
+                    # Waiting includes post-delivery idle AND deadline steps where
+                    # remaining steps are insufficient to collect then upload
                     uav0_is_waiting = True
                     actions_list.append(
                         _uav_action(config.uav0_id, Move.STAY, sense=SenseRequest.NONE)
@@ -1234,12 +1506,13 @@ def run_e05_group(
                         )
                     )
                 else:
+                    # Waiting includes post-delivery idle AND deadline steps where
+                    # remaining steps are insufficient to collect then upload
                     uav1_is_waiting = True
                     actions_list.append(
                         _uav_action(config.uav1_id, Move.STAY, sense=SenseRequest.NONE)
                     )
 
-        # Snapshot of previously delivered shared radars for this step's live beam alignment
         prior_shared_snapshot = tuple(shared_public_radars)
 
         def _rx_aim_resolver(
@@ -1252,7 +1525,6 @@ def run_e05_group(
             _step: int = step_idx,
             _prior_shared: tuple[Observation, ...] = prior_shared_snapshot,
         ) -> tuple[float, float, float]:
-            # Only previously shared radars + THIS vehicle's own sense-end radar
             own_local = tuple(
                 obs for obs in local_sense_obs if obs.observer_id == uav_id
             )
@@ -1293,7 +1565,6 @@ def run_e05_group(
         env_reward_sum += float(step_result.reward)
         delivered_bits_sum += int(step_result.delivered_bits)
 
-        # Track actual distance, flight time, and arrival time
         curr_cells = {uav.uav_id: uav.cell for uav in view.resources.uavs}
         if curr_cells[config.uav0_id] != prev_cells[config.uav0_id]:
             uav0_flight_distance_m += cell_size_m
@@ -1306,7 +1577,6 @@ def run_e05_group(
             uav0_arrival_step_end_time_s = (step_idx + 1) * step_period_s
             uav0_fixed_sense_comm_to_arrival_s = (step_idx + 1) * sense_comm_dur_s
 
-        # Accumulate per-step energies
         last_prop_map = {item.uav_id: item.total_j for item in costs.propulsion.last_step}
         sensor_map = dict(costs.sensor_j)
         comm_map = dict(costs.comm_device_j)
@@ -1338,25 +1608,84 @@ def run_e05_group(
             buoy_tx_by_buoy[bid] = buoy_tx_by_buoy.get(bid, 0.0) + b_val
             active_energy_j += b_val
 
-        # Update independent delivery ledger from CommEvents + failures
         failed_uavs = {
             str(info.subject_id) for info in step_result.failures if info.subject_id is not None
         }
         _update_independent_ledger(ledger_state, events, failed_uavs, step_idx)
 
-        # Record step-0 pilot diagnostics and run public 16 s service-cell selection
         if step_idx == 0:
+            # 1. Physical attempt diagnostics from CommEvent (always recorded when attempted)
             for ev in events:
                 if ev.uav_id == config.uav0_id and ev.kind == "pilot":
-                    step0_pilot_result = ev.result
-                    step0_pilot_snr_db = ev.snr_db
-                    step0_pilot_sample_time_s = ev.start_s
-                    step0_pilot_received_time_s = ev.end_s
+                    step0_pilot_attempt_result = ev.result
+                    step0_pilot_diag_snr_db = ev.snr_db
+                    step0_pilot_attempt_start_s = ev.start_s
+                    step0_pilot_attempt_end_s = ev.end_s
                     break
+
+            # 2. Public observations emitted at step-0 commit (available at shore at 16 s)
+            step0_emitted_observations = tuple(
+                sorted(
+                    step_result.observations.observations,
+                    key=lambda item: (
+                        float(item.time_s or 0.0),
+                        item.layer.value,
+                        item.observation_id,
+                    ),
+                )
+            )
+            step0_emitted_obs_ids = tuple(
+                obs.observation_id for obs in step0_emitted_observations
+            )
+            shore_avail = tuple(
+                obs
+                for obs in step0_emitted_observations
+                if obs.time_s is not None
+                and obs.time_s <= config.selection_time_s + 1e-9
+                and (
+                    obs.received_time_s is None
+                    or obs.received_time_s <= config.selection_time_s + 1e-9
+                )
+            )
+            step0_shore_available_obs_ids = tuple(obs.observation_id for obs in shore_avail)
+
+            # Extract public noisy pilot observation (strictly None if pilot failed/missing)
+            for obs in step0_emitted_observations:
+                if (
+                    obs.layer is MapLayerKind.LINK
+                    and obs.source is ObservationSource.COMM_PILOT
+                    and obs.link_direction == "buoy_to_uav"
+                    and obs.transmitter_id == config.target_buoy_id
+                    and obs.observer_id == config.uav0_id
+                ):
+                    step0_pilot_obs_received = True
+                    step0_pilot_obs_id = obs.observation_id
+                    step0_pilot_obs_noisy_snr_db = float(obs.value[0])
+                    step0_pilot_obs_sample_time_s = obs.time_s
+                    step0_pilot_obs_received_time_s = obs.received_time_s
+                    break
+
+            # Extract public noisy target radar observation (actual interface received_time_s)
+            target_subject = format_buoy_subject(config.target_buoy_id)
+            for obs in step0_emitted_observations:
+                if (
+                    obs.layer is MapLayerKind.BUOY_POSITION
+                    and obs.source is ObservationSource.RADAR
+                    and obs.subject_id == target_subject
+                    and obs.observer_id == config.uav0_id
+                ):
+                    step0_target_radar_obs_received = True
+                    step0_target_radar_obs_id = obs.observation_id
+                    step0_target_radar_sample_time_s = obs.time_s
+                    step0_target_radar_received_time_s = obs.received_time_s
+                    step0_target_radar_noisy_slant_range_m = float(obs.value[0])
+                    step0_target_radar_noisy_azimuth_rad = float(obs.value[1])
+                    break
+
             decision = select_service_cell_public(
                 mapper,
                 initial_belief,
-                step_result.observations.observations,
+                step0_emitted_observations,
                 target_buoy_id=config.target_buoy_id,
                 candidate_p=config.candidate_p_cell,
                 candidate_q=config.candidate_q_cell,
@@ -1364,7 +1693,6 @@ def run_e05_group(
                 predict_time_s=config.uav1_collect_time_s,
             )
 
-        # Deliver step observations to shared public radar history ONLY after step ends
         for obs in step_result.observations.observations:
             if (
                 obs.layer is MapLayerKind.BUOY_POSITION
@@ -1374,7 +1702,6 @@ def run_e05_group(
 
     assert decision is not None
 
-    # Reconcile cumulative propulsion against summed step deltas
     final_costs = env.mission_costs()
     cum_prop_map = {item.uav_id: item.total_j for item in final_costs.propulsion.cumulative}
     uav0_prop_cum = float(cum_prop_map.get(config.uav0_id, 0.0))
@@ -1384,7 +1711,6 @@ def run_e05_group(
         and abs(uav1_prop_cum - step_prop_by_uav[config.uav1_id]) <= 1e-6
     )
 
-    # Finalize independent packet ledger records and reconcile with environment state
     target_rec = _finalize_packet_ledger(ledger_state[config.target_packet_id])
     other_rec = _finalize_packet_ledger(ledger_state[config.other_packet_id])
     j_team = target_rec.weighted_bits_on_time + other_rec.weighted_bits_on_time
@@ -1413,12 +1739,26 @@ def run_e05_group(
         deadline_id=deadline.deadline_id,
         seed=seed,
         probe_cell=probe_cell,
-        step0_radar_received=decision.step0_radar_received,
-        step0_pilot_received=decision.step0_pilot_received,
-        step0_pilot_result=step0_pilot_result,
-        step0_pilot_snr_db=step0_pilot_snr_db,
-        step0_pilot_sample_time_s=step0_pilot_sample_time_s,
-        step0_pilot_received_time_s=step0_pilot_received_time_s,
+        step0_pilot_attempt_result=step0_pilot_attempt_result,
+        step0_pilot_diag_snr_db=step0_pilot_diag_snr_db,
+        step0_pilot_attempt_start_s=step0_pilot_attempt_start_s,
+        step0_pilot_attempt_end_s=step0_pilot_attempt_end_s,
+        step0_pilot_obs_received=step0_pilot_obs_received,
+        step0_pilot_obs_id=step0_pilot_obs_id,
+        step0_pilot_obs_noisy_snr_db=step0_pilot_obs_noisy_snr_db,
+        step0_pilot_obs_sample_time_s=step0_pilot_obs_sample_time_s,
+        step0_pilot_obs_received_time_s=step0_pilot_obs_received_time_s,
+        step0_target_radar_obs_received=step0_target_radar_obs_received,
+        step0_target_radar_obs_id=step0_target_radar_obs_id,
+        step0_target_radar_sample_time_s=step0_target_radar_sample_time_s,
+        step0_target_radar_received_time_s=step0_target_radar_received_time_s,
+        step0_target_radar_noisy_slant_range_m=step0_target_radar_noisy_slant_range_m,
+        step0_target_radar_noisy_azimuth_rad=step0_target_radar_noisy_azimuth_rad,
+        step0_shore_summary_available_time_s=float(config.selection_time_s),
+        step0_emitted_observations=step0_emitted_observations,
+        step0_emitted_obs_ids=step0_emitted_obs_ids,
+        step0_shore_available_obs_ids=step0_shore_available_obs_ids,
+        step0_selector_used_obs_ids=decision.used_observation_ids,
         decision=decision,
         uav0_flight_distance_m=uav0_flight_distance_m,
         uav1_flight_distance_m=uav1_flight_distance_m,
@@ -1476,7 +1816,8 @@ def _update_independent_ledger(
                 rec["holder_id"] = ev.uav_id
                 rec["collected"] = True
                 rec["collect_step"] = step_idx
-                rec["collect_time_s"] = ev.start_s
+                rec["collect_start_time_s"] = ev.start_s
+                rec["collect_end_time_s"] = ev.end_s
                 rec["collect_snr_db"] = ev.snr_db
             elif rec["collect_snr_db"] is None and ev.snr_db is not None:
                 rec["collect_snr_db"] = ev.snr_db
@@ -1493,7 +1834,8 @@ def _update_independent_ledger(
                 rec["location"] = PacketLocation.AT_SHORE_BASE
                 rec["holder_id"] = SHORE_BASE_ID
                 rec["delivery_step"] = step_idx
-                rec["delivery_time_s"] = ev.end_s
+                rec["upload_start_time_s"] = ev.start_s
+                rec["delivery_complete_time_s"] = ev.end_s
                 rec["upload_snr_db"] = ev.snr_db
                 if step_idx <= rec["deadline_step"]:
                     rec["delivered_on_time"] = True
@@ -1502,7 +1844,6 @@ def _update_independent_ledger(
             elif rec["upload_snr_db"] is None and ev.snr_db is not None:
                 rec["upload_snr_db"] = ev.snr_db
 
-    # Mirror flight-failure cache loss
     for rec in ledger_state.values():
         if (
             rec["location"] is PacketLocation.IN_UAV_CACHE
@@ -1511,7 +1852,6 @@ def _update_independent_ledger(
             rec["location"] = PacketLocation.LOST
             rec["holder_id"] = None
 
-    # Mirror post-delivery expiry on deadline step
     for rec in ledger_state.values():
         if (
             rec["location"] in {PacketLocation.AT_BUOY, PacketLocation.IN_UAV_CACHE}
@@ -1533,12 +1873,14 @@ def _finalize_packet_ledger(rec: dict[str, Any]) -> PacketLedgerRecord:
         collect_attempts=int(rec["collect_attempts"]),
         collected=bool(rec["collected"]),
         collect_step=rec["collect_step"],
-        collect_time_s=rec["collect_time_s"],
+        collect_start_time_s=rec["collect_start_time_s"],
+        collect_end_time_s=rec["collect_end_time_s"],
         collect_snr_db=rec["collect_snr_db"],
         upload_attempts=int(rec["upload_attempts"]),
         delivered_on_time=bool(rec["delivered_on_time"]),
         delivery_step=rec["delivery_step"],
-        delivery_time_s=rec["delivery_time_s"],
+        upload_start_time_s=rec["upload_start_time_s"],
+        delivery_complete_time_s=rec["delivery_complete_time_s"],
         upload_snr_db=rec["upload_snr_db"],
         duplicate_upload_attempts=int(rec["duplicate_upload_attempts"]),
         final_location=loc.value,
@@ -1548,35 +1890,16 @@ def _finalize_packet_ledger(rec: dict[str, Any]) -> PacketLedgerRecord:
     )
 
 
-def evaluate_e05_pair(
+def _pair_from_group_records(
     config: E05Config,
     deadline: DeadlineCondition,
     *,
     seed: int,
-    group_order: tuple[str, str] = ("direct", "detour"),
-    prior: MapPrior | None = None,
-    mapper: SpatiotemporalBeliefMap | None = None,
-    initial_belief: BeliefState | None = None,
+    direct: GroupRunRecord,
+    detour: GroupRunRecord,
+    direct_record_key: str,
+    detour_record_key: str,
 ) -> E05PairedCase:
-    """Evaluate one paired ``(deadline, seed)`` across direct and detour groups."""
-
-    if set(group_order) != set(GROUP_IDS) or len(group_order) != 2:
-        raise ValueError(f"group_order must be a permutation of {GROUP_IDS}")
-
-    results: dict[str, GroupRunRecord] = {}
-    for gid in group_order:
-        results[gid] = run_e05_group(
-            config,
-            deadline,
-            seed=seed,
-            group_id=gid,
-            prior=prior,
-            mapper=mapper,
-            initial_belief=initial_belief,
-        )
-
-    direct = results["direct"]
-    detour = results["detour"]
     world_max_diff = _max_world_snapshot_diff(
         direct.world_snapshots, detour.world_snapshots
     )
@@ -1631,13 +1954,27 @@ def evaluate_e05_pair(
         uav1_deadline_step=deadline.uav1_deadline_step,
         horizon_steps=config.horizon_steps,
         # Direct
+        direct_selection_record_key=direct_record_key,
         direct_probe_cell=_coord_label(direct.probe_cell),
-        direct_step0_radar_received=direct.step0_radar_received,
-        direct_step0_pilot_received=direct.step0_pilot_received,
-        direct_step0_pilot_result=direct.step0_pilot_result,
-        direct_step0_pilot_snr_db=direct.step0_pilot_snr_db,
-        direct_step0_pilot_sample_time_s=direct.step0_pilot_sample_time_s,
-        direct_step0_pilot_received_time_s=direct.step0_pilot_received_time_s,
+        direct_step0_pilot_attempt_result=direct.step0_pilot_attempt_result,
+        direct_step0_pilot_diag_snr_db=direct.step0_pilot_diag_snr_db,
+        direct_step0_pilot_attempt_start_s=direct.step0_pilot_attempt_start_s,
+        direct_step0_pilot_attempt_end_s=direct.step0_pilot_attempt_end_s,
+        direct_step0_pilot_obs_received=direct.step0_pilot_obs_received,
+        direct_step0_pilot_obs_id=direct.step0_pilot_obs_id,
+        direct_step0_pilot_obs_noisy_snr_db=direct.step0_pilot_obs_noisy_snr_db,
+        direct_step0_pilot_obs_sample_time_s=direct.step0_pilot_obs_sample_time_s,
+        direct_step0_pilot_obs_received_time_s=direct.step0_pilot_obs_received_time_s,
+        direct_step0_target_radar_obs_received=direct.step0_target_radar_obs_received,
+        direct_step0_target_radar_obs_id=direct.step0_target_radar_obs_id,
+        direct_step0_target_radar_sample_time_s=direct.step0_target_radar_sample_time_s,
+        direct_step0_target_radar_received_time_s=direct.step0_target_radar_received_time_s,
+        direct_step0_target_radar_noisy_slant_range_m=direct.step0_target_radar_noisy_slant_range_m,
+        direct_step0_target_radar_noisy_azimuth_rad=direct.step0_target_radar_noisy_azimuth_rad,
+        direct_step0_shore_summary_available_time_s=direct.step0_shore_summary_available_time_s,
+        direct_step0_emitted_obs_ids=";".join(direct.step0_emitted_obs_ids),
+        direct_step0_shore_available_obs_ids=";".join(direct.step0_shore_available_obs_ids),
+        direct_step0_selector_used_obs_ids=";".join(direct.step0_selector_used_obs_ids),
         direct_residual_mean_P_db=direct.decision.residual_mean_p_db,
         direct_residual_mean_Q_db=direct.decision.residual_mean_q_db,
         direct_score_P_db=direct.decision.score_p_db,
@@ -1654,12 +1991,14 @@ def evaluate_e05_pair(
         direct_target_collect_attempts=direct.target_packet.collect_attempts,
         direct_target_collected=direct.target_packet.collected,
         direct_target_collect_step=direct.target_packet.collect_step,
-        direct_target_collect_time_s=direct.target_packet.collect_time_s,
+        direct_target_collect_start_time_s=direct.target_packet.collect_start_time_s,
+        direct_target_collect_end_time_s=direct.target_packet.collect_end_time_s,
         direct_target_collect_snr_db=direct.target_packet.collect_snr_db,
         direct_target_upload_attempts=direct.target_packet.upload_attempts,
         direct_target_delivered_on_time=direct.target_packet.delivered_on_time,
         direct_target_delivery_step=direct.target_packet.delivery_step,
-        direct_target_delivery_time_s=direct.target_packet.delivery_time_s,
+        direct_target_upload_start_time_s=direct.target_packet.upload_start_time_s,
+        direct_target_delivery_complete_time_s=direct.target_packet.delivery_complete_time_s,
         direct_target_upload_snr_db=direct.target_packet.upload_snr_db,
         direct_target_final_location=direct.target_packet.final_location,
         direct_target_expired=direct.target_packet.expired,
@@ -1667,12 +2006,14 @@ def evaluate_e05_pair(
         direct_other_collect_attempts=direct.other_packet.collect_attempts,
         direct_other_collected=direct.other_packet.collected,
         direct_other_collect_step=direct.other_packet.collect_step,
-        direct_other_collect_time_s=direct.other_packet.collect_time_s,
+        direct_other_collect_start_time_s=direct.other_packet.collect_start_time_s,
+        direct_other_collect_end_time_s=direct.other_packet.collect_end_time_s,
         direct_other_collect_snr_db=direct.other_packet.collect_snr_db,
         direct_other_upload_attempts=direct.other_packet.upload_attempts,
         direct_other_delivered_on_time=direct.other_packet.delivered_on_time,
         direct_other_delivery_step=direct.other_packet.delivery_step,
-        direct_other_delivery_time_s=direct.other_packet.delivery_time_s,
+        direct_other_upload_start_time_s=direct.other_packet.upload_start_time_s,
+        direct_other_delivery_complete_time_s=direct.other_packet.delivery_complete_time_s,
         direct_other_upload_snr_db=direct.other_packet.upload_snr_db,
         direct_other_final_location=direct.other_packet.final_location,
         direct_other_expired=direct.other_packet.expired,
@@ -1694,13 +2035,27 @@ def evaluate_e05_pair(
         direct_propulsion_reconciled=direct.propulsion_reconciled,
         direct_any_flight_failure=direct.any_flight_failure,
         # Detour
+        detour_selection_record_key=detour_record_key,
         detour_probe_cell=_coord_label(detour.probe_cell),
-        detour_step0_radar_received=detour.step0_radar_received,
-        detour_step0_pilot_received=detour.step0_pilot_received,
-        detour_step0_pilot_result=detour.step0_pilot_result,
-        detour_step0_pilot_snr_db=detour.step0_pilot_snr_db,
-        detour_step0_pilot_sample_time_s=detour.step0_pilot_sample_time_s,
-        detour_step0_pilot_received_time_s=detour.step0_pilot_received_time_s,
+        detour_step0_pilot_attempt_result=detour.step0_pilot_attempt_result,
+        detour_step0_pilot_diag_snr_db=detour.step0_pilot_diag_snr_db,
+        detour_step0_pilot_attempt_start_s=detour.step0_pilot_attempt_start_s,
+        detour_step0_pilot_attempt_end_s=detour.step0_pilot_attempt_end_s,
+        detour_step0_pilot_obs_received=detour.step0_pilot_obs_received,
+        detour_step0_pilot_obs_id=detour.step0_pilot_obs_id,
+        detour_step0_pilot_obs_noisy_snr_db=detour.step0_pilot_obs_noisy_snr_db,
+        detour_step0_pilot_obs_sample_time_s=detour.step0_pilot_obs_sample_time_s,
+        detour_step0_pilot_obs_received_time_s=detour.step0_pilot_obs_received_time_s,
+        detour_step0_target_radar_obs_received=detour.step0_target_radar_obs_received,
+        detour_step0_target_radar_obs_id=detour.step0_target_radar_obs_id,
+        detour_step0_target_radar_sample_time_s=detour.step0_target_radar_sample_time_s,
+        detour_step0_target_radar_received_time_s=detour.step0_target_radar_received_time_s,
+        detour_step0_target_radar_noisy_slant_range_m=detour.step0_target_radar_noisy_slant_range_m,
+        detour_step0_target_radar_noisy_azimuth_rad=detour.step0_target_radar_noisy_azimuth_rad,
+        detour_step0_shore_summary_available_time_s=detour.step0_shore_summary_available_time_s,
+        detour_step0_emitted_obs_ids=";".join(detour.step0_emitted_obs_ids),
+        detour_step0_shore_available_obs_ids=";".join(detour.step0_shore_available_obs_ids),
+        detour_step0_selector_used_obs_ids=";".join(detour.step0_selector_used_obs_ids),
         detour_residual_mean_P_db=detour.decision.residual_mean_p_db,
         detour_residual_mean_Q_db=detour.decision.residual_mean_q_db,
         detour_score_P_db=detour.decision.score_p_db,
@@ -1717,12 +2072,14 @@ def evaluate_e05_pair(
         detour_target_collect_attempts=detour.target_packet.collect_attempts,
         detour_target_collected=detour.target_packet.collected,
         detour_target_collect_step=detour.target_packet.collect_step,
-        detour_target_collect_time_s=detour.target_packet.collect_time_s,
+        detour_target_collect_start_time_s=detour.target_packet.collect_start_time_s,
+        detour_target_collect_end_time_s=detour.target_packet.collect_end_time_s,
         detour_target_collect_snr_db=detour.target_packet.collect_snr_db,
         detour_target_upload_attempts=detour.target_packet.upload_attempts,
         detour_target_delivered_on_time=detour.target_packet.delivered_on_time,
         detour_target_delivery_step=detour.target_packet.delivery_step,
-        detour_target_delivery_time_s=detour.target_packet.delivery_time_s,
+        detour_target_upload_start_time_s=detour.target_packet.upload_start_time_s,
+        detour_target_delivery_complete_time_s=detour.target_packet.delivery_complete_time_s,
         detour_target_upload_snr_db=detour.target_packet.upload_snr_db,
         detour_target_final_location=detour.target_packet.final_location,
         detour_target_expired=detour.target_packet.expired,
@@ -1730,12 +2087,14 @@ def evaluate_e05_pair(
         detour_other_collect_attempts=detour.other_packet.collect_attempts,
         detour_other_collected=detour.other_packet.collected,
         detour_other_collect_step=detour.other_packet.collect_step,
-        detour_other_collect_time_s=detour.other_packet.collect_time_s,
+        detour_other_collect_start_time_s=detour.other_packet.collect_start_time_s,
+        detour_other_collect_end_time_s=detour.other_packet.collect_end_time_s,
         detour_other_collect_snr_db=detour.other_packet.collect_snr_db,
         detour_other_upload_attempts=detour.other_packet.upload_attempts,
         detour_other_delivered_on_time=detour.other_packet.delivered_on_time,
         detour_other_delivery_step=detour.other_packet.delivery_step,
-        detour_other_delivery_time_s=detour.other_packet.delivery_time_s,
+        detour_other_upload_start_time_s=detour.other_packet.upload_start_time_s,
+        detour_other_delivery_complete_time_s=detour.other_packet.delivery_complete_time_s,
         detour_other_upload_snr_db=detour.other_packet.upload_snr_db,
         detour_other_final_location=detour.other_packet.final_location,
         detour_other_expired=detour.other_packet.expired,
@@ -1780,6 +2139,44 @@ def evaluate_e05_pair(
     )
 
 
+def evaluate_e05_pair(
+    config: E05Config,
+    deadline: DeadlineCondition,
+    *,
+    seed: int,
+    group_order: tuple[str, str] = ("direct", "detour"),
+    prior: MapPrior | None = None,
+    mapper: SpatiotemporalBeliefMap | None = None,
+    initial_belief: BeliefState | None = None,
+) -> E05PairedCase:
+    """Evaluate one paired ``(deadline, seed)`` across direct and detour groups."""
+
+    if set(group_order) != set(GROUP_IDS) or len(group_order) != 2:
+        raise ValueError(f"group_order must be a permutation of {GROUP_IDS}")
+
+    results: dict[str, GroupRunRecord] = {}
+    for gid in group_order:
+        results[gid] = run_e05_group(
+            config,
+            deadline,
+            seed=seed,
+            group_id=gid,
+            prior=prior,
+            mapper=mapper,
+            initial_belief=initial_belief,
+        )
+
+    return _pair_from_group_records(
+        config,
+        deadline,
+        seed=seed,
+        direct=results["direct"],
+        detour=results["detour"],
+        direct_record_key=f"seed{seed:04d}_direct",
+        detour_record_key=f"seed{seed:04d}_detour",
+    )
+
+
 def paired_bootstrap_ci(
     values: Sequence[float],
     *,
@@ -1806,7 +2203,6 @@ def paired_bootstrap_ci(
     std_val = float(np.std(arr, ddof=1)) if n > 1 else 0.0
     all_zero = bool(np.all(arr == 0.0))
     rng = np.random.default_rng(seed)
-    # Chunked resampling keeps peak memory small even for 10,000 x 500
     boot_means = np.empty(resamples, dtype=float)
     chunk = 2000
     offset = 0
@@ -1842,14 +2238,18 @@ def _summarize_deadline(
     delta_target = [row.delta_J_target for row in valid]
     delta_other = [row.delta_J_other for row in valid]
 
-    # Joint seed bootstrap draws: reuse the exact same seed indices across team, target, other
     arr_team = np.asarray(delta_team, dtype=float)
     arr_target = np.asarray(delta_target, dtype=float)
     arr_other = np.asarray(delta_other, dtype=float)
 
     def _joint_bootstrap() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         if n == 0:
-            empty = paired_bootstrap_ci([], resamples=config.bootstrap_resamples, confidence=config.bootstrap_confidence, seed=config.bootstrap_seed)
+            empty = paired_bootstrap_ci(
+                [],
+                resamples=config.bootstrap_resamples,
+                confidence=config.bootstrap_confidence,
+                seed=config.bootstrap_seed,
+            )
             return empty, empty, empty
         rng = np.random.default_rng(config.bootstrap_seed)
         r = config.bootstrap_resamples
@@ -1926,10 +2326,30 @@ def _summarize_deadline(
     detour_p_count = sum(1 for r in valid if r.detour_chosen_label == "P")
     detour_q_count = sum(1 for r in valid if r.detour_chosen_label == "Q")
 
-    direct_pilot_ok = sum(1 for r in valid if r.direct_step0_pilot_received)
-    detour_pilot_ok = sum(1 for r in valid if r.detour_step0_pilot_received)
-    direct_radar_ok = sum(1 for r in valid if r.direct_step0_radar_received)
-    detour_radar_ok = sum(1 for r in valid if r.detour_step0_radar_received)
+    direct_pilot_ok = sum(1 for r in valid if r.direct_step0_pilot_obs_received)
+    detour_pilot_ok = sum(1 for r in valid if r.detour_step0_pilot_obs_received)
+    direct_radar_ok = sum(1 for r in valid if r.direct_step0_target_radar_obs_received)
+    detour_radar_ok = sum(1 for r in valid if r.detour_step0_target_radar_obs_received)
+
+    # Max |noisy_pilot_snr_db - diag_snr_db| across successful pilot observations
+    pilot_noise_diffs: list[float] = []
+    for r in valid:
+        if (
+            r.direct_step0_pilot_obs_received
+            and r.direct_step0_pilot_obs_noisy_snr_db is not None
+            and r.direct_step0_pilot_diag_snr_db is not None
+        ):
+            pilot_noise_diffs.append(
+                abs(r.direct_step0_pilot_obs_noisy_snr_db - r.direct_step0_pilot_diag_snr_db)
+            )
+        if (
+            r.detour_step0_pilot_obs_received
+            and r.detour_step0_pilot_obs_noisy_snr_db is not None
+            and r.detour_step0_pilot_diag_snr_db is not None
+        ):
+            pilot_noise_diffs.append(
+                abs(r.detour_step0_pilot_obs_noisy_snr_db - r.detour_step0_pilot_diag_snr_db)
+            )
 
     max_id_res = max((r.delta_identity_residual for r in valid), default=0.0)
     mean_id_res = abs(
@@ -2009,6 +2429,9 @@ def _summarize_deadline(
             "detour_step0_radar_received_count": detour_radar_ok,
             "detour_step0_pilot_received_count": detour_pilot_ok,
             "detour_step0_pilot_missing_count": n - detour_pilot_ok,
+            "step0_pilot_noisy_vs_diag_max_abs_diff_db": (
+                max(pilot_noise_diffs) if pilot_noise_diffs else 0.0
+            ),
             "direct_chosen_P_count": direct_p_count,
             "direct_chosen_Q_count": direct_q_count,
             "detour_chosen_P_count": detour_p_count,
@@ -2118,26 +2541,83 @@ def run_e05(
     *,
     repo_root: Path | None = None,
 ) -> E05RunResult:
-    """Execute the full E05 paired experiment across all deadlines and seeds."""
+    """Execute the full E05-v1.1 paired experiment across all deadlines and seeds."""
 
     prior = MapPrior.from_mission(config.base_scenario)
     mapper = SpatiotemporalBeliefMap(prior)
     initial_belief = mapper.initial_belief()
 
+    # Run all (deadline, seed, group) executions first so we can verify cross-deadline
+    # step-0 observation identity before deduplicating selection_observations.jsonl.
+    raw_runs: dict[tuple[str, int, str], GroupRunRecord] = {}
+    for deadline in config.deadlines:
+        for seed in config.seeds:
+            for gid in GROUP_IDS:
+                raw_runs[(deadline.deadline_id, seed, gid)] = run_e05_group(
+                    config,
+                    deadline,
+                    seed=seed,
+                    group_id=gid,
+                    prior=prior,
+                    mapper=mapper,
+                    initial_belief=initial_belief,
+                )
+
+    selection_records: list[dict[str, Any]] = []
+    record_keys: dict[tuple[str, int, str], str] = {}
+    cross_deadline_identical_count = 0
+    cross_deadline_divergent_count = 0
+
+    for seed in config.seeds:
+        for gid in GROUP_IDS:
+            per_deadline_payloads = [
+                (
+                    d.deadline_id,
+                    _canonical_step0_payload(config, raw_runs[(d.deadline_id, seed, gid)]),
+                )
+                for d in config.deadlines
+            ]
+            first_payload = per_deadline_payloads[0][1]
+            all_identical = all(p == first_payload for _, p in per_deadline_payloads[1:])
+            if all_identical:
+                cross_deadline_identical_count += 1
+                key = f"seed{seed:04d}_{gid}"
+                rec = {
+                    "record_key": key,
+                    "deadlines": [d.deadline_id for d in config.deadlines],
+                    "cross_deadline_verified_identical": True,
+                    **first_payload,
+                }
+                selection_records.append(rec)
+                for d in config.deadlines:
+                    record_keys[(d.deadline_id, seed, gid)] = key
+            else:
+                cross_deadline_divergent_count += 1
+                for did, payload in per_deadline_payloads:
+                    key = f"{did}_seed{seed:04d}_{gid}"
+                    rec = {
+                        "record_key": key,
+                        "deadlines": [did],
+                        "cross_deadline_verified_identical": False,
+                        **payload,
+                    }
+                    selection_records.append(rec)
+                    record_keys[(did, seed, gid)] = key
+
     all_cases: list[E05PairedCase] = []
     by_deadline: dict[str, list[E05PairedCase]] = {
         d.deadline_id: [] for d in config.deadlines
     }
-
     for deadline in config.deadlines:
         for seed in config.seeds:
-            pair = evaluate_e05_pair(
+            pair = _pair_from_group_records(
                 config,
                 deadline,
                 seed=seed,
-                prior=prior,
-                mapper=mapper,
-                initial_belief=initial_belief,
+                direct=raw_runs[(deadline.deadline_id, seed, "direct")],
+                detour=raw_runs[(deadline.deadline_id, seed, "detour")],
+                direct_record_key=record_keys[(deadline.deadline_id, seed, "direct")],
+                detour_record_key=record_keys[(deadline.deadline_id, seed, "detour")],
             )
             all_cases.append(pair)
             by_deadline[deadline.deadline_id].append(pair)
@@ -2162,6 +2642,21 @@ def run_e05(
         c.direct_any_flight_failure or c.detour_any_flight_failure for c in all_cases
     )
 
+    # Audit: every missing pilot must have strictly None/empty public pilot fields
+    missing_pilot_rows = 0
+    missing_pilot_public_fields_empty = True
+    for c in all_cases:
+        for prefix in ("direct", "detour"):
+            if not getattr(c, f"{prefix}_step0_pilot_obs_received"):
+                missing_pilot_rows += 1
+                if (
+                    getattr(c, f"{prefix}_step0_pilot_obs_id") != ""
+                    or getattr(c, f"{prefix}_step0_pilot_obs_noisy_snr_db") is not None
+                    or getattr(c, f"{prefix}_step0_pilot_obs_sample_time_s") is not None
+                    or getattr(c, f"{prefix}_step0_pilot_obs_received_time_s") is not None
+                ):
+                    missing_pilot_public_fields_empty = False
+
     summary: dict[str, Any] = {
         "task_version": config.task_version,
         "experiment_id": config.experiment_id,
@@ -2185,11 +2680,14 @@ def run_e05(
             "total_planned_cases": len(all_cases),
             "total_valid_cases": valid_total,
             "total_failed_cases": failed_total,
+            "selection_observation_records": len(selection_records),
+            "total_route_selection_decisions": len(all_cases) * 2,
         },
         "verifications": {
             "exogenous_world_aligned": {
                 "matched": bool(max_world_diff <= 1e-12),
                 "max_abs_diff": float(max_world_diff),
+                "granularity": "committed_step_end_snapshots_steps_0_to_7",
             },
             "delta_J_decomposition_identity": {
                 "exact_identity": bool(max_id_res <= 1e-9),
@@ -2201,13 +2699,430 @@ def run_e05(
             "propulsion_energy_reconciled": {
                 "all_matched": bool(all_prop_ok),
             },
+            "missing_pilot_public_fields_audit": {
+                "missing_pilot_route_rows": int(missing_pilot_rows),
+                "all_public_fields_empty_on_missing": bool(missing_pilot_public_fields_empty),
+            },
+            "cross_deadline_step0_observations": {
+                "identical_seed_route_groups": int(cross_deadline_identical_count),
+                "divergent_seed_route_groups": int(cross_deadline_divergent_count),
+                "all_identical_across_deadlines": bool(cross_deadline_divergent_count == 0),
+            },
             "any_flight_failure_observed": bool(any_flight_fail),
         },
         "primary_deadline_id": config.primary_deadline_id,
         "deadlines": deadline_summaries,
     }
 
-    return E05RunResult(config=config, cases=tuple(all_cases), summary=summary)
+    return E05RunResult(
+        config=config,
+        cases=tuple(all_cases),
+        selection_records=tuple(selection_records),
+        summary=summary,
+    )
+
+
+def write_e05_paired_csv(cases: Sequence[E05PairedCase], path: str | Path) -> None:
+    """Write all E05 paired rows to CSV."""
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(E05_PAIRED_CSV_FIELDS))
+        writer.writeheader()
+        for item in cases:
+            writer.writerow(item.to_csv_row())
+
+
+def write_e05_selection_observations_jsonl(
+    records: Sequence[Mapping[str, Any]],
+    path: str | Path,
+) -> None:
+    """Write machine-readable strict JSONL step-0 public observation records."""
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
+        for rec in records:
+            line = json.dumps(rec, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            handle.write(line + "\n")
+
+
+def read_e05_selection_observations_jsonl(path: str | Path) -> dict[str, dict[str, Any]]:
+    """Read ``selection_observations.jsonl`` into a lookup map keyed by ``record_key``."""
+
+    records: dict[str, dict[str, Any]] = {}
+    with Path(path).open("r", encoding="utf-8") as handle:
+        for line_no, raw in enumerate(handle, start=1):
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            item = json.loads(stripped)
+            if not isinstance(item, dict) or "record_key" not in item:
+                raise ValueError(f"Invalid JSONL record at line {line_no}")
+            key = str(item["record_key"])
+            if key in records:
+                raise ValueError(f"Duplicate record_key in JSONL: {key}")
+            records[key] = item
+    return records
+
+
+def verify_e05_offline_selection(
+    config: E05Config,
+    paired_csv_path: str | Path,
+    observations_jsonl_path: str | Path,
+    *,
+    float_tol: float = 1e-12,
+) -> dict[str, Any]:
+    """Offline verifier that replays every service-cell selection strictly from public records.
+
+    Phase 1 (Public Replay ONLY):
+      Reads ONLY ``config`` (public prior), ``observations_jsonl_path`` (public
+      step-0 noisy observations), and routing keys from ``paired_csv_path``.
+      Reconstructs ``Observation`` batches and calls ``select_service_cell_public``
+      to compute 30 s predicted scores for P and Q and the chosen service cell.
+      Never accesses physical truth, hidden state, or pre-recorded CSV scores.
+
+    Phase 2 (Post-Scoring Comparison):
+      Compares the freshly replayed scores, residual means, chosen cell, and
+      used observation IDs against the recorded columns in ``paired.csv``.
+    """
+
+    prior = MapPrior.from_mission(config.base_scenario)
+    mapper = SpatiotemporalBeliefMap(prior)
+    initial_belief = mapper.initial_belief()
+
+    obs_records = read_e05_selection_observations_jsonl(observations_jsonl_path)
+
+    with Path(paired_csv_path).open("r", encoding="utf-8", newline="") as handle:
+        csv_rows = list(csv.DictReader(handle))
+
+    # Phase 1: Recompute all 2,000 decisions strictly from public JSONL records
+    replayed: dict[tuple[str, str], ServiceCellDecision] = {}
+    # Cache per unique record_key only to verify determinism while still calling
+    # select_service_cell_public for every (case_id, group_id) entry!
+    for row in csv_rows:
+        case_id = row["case_id"]
+        deadline_id = row["deadline_id"]
+        seed = int(row["seed"])
+        for gid in GROUP_IDS:
+            key = row[f"{gid}_selection_record_key"]
+            if key not in obs_records:
+                raise KeyError(f"Missing selection_observations.jsonl record_key={key}")
+            rec = obs_records[key]
+            if int(rec["seed"]) != seed or str(rec["group_id"]) != gid:
+                raise ValueError(
+                    f"Foreign key mismatch for {case_id}/{gid}: key={key} points to "
+                    f"seed={rec['seed']} group={rec['group_id']}"
+                )
+            if deadline_id not in rec.get("deadlines", ()):
+                raise ValueError(
+                    f"Record {key} does not declare deadline {deadline_id}"
+                )
+            public_obs = tuple(
+                deserialize_public_observation(item) for item in rec["observations"]
+            )
+            replayed[(case_id, gid)] = select_service_cell_public(
+                mapper,
+                initial_belief,
+                public_obs,
+                target_buoy_id=config.target_buoy_id,
+                candidate_p=config.candidate_p_cell,
+                candidate_q=config.candidate_q_cell,
+                selection_time_s=config.selection_time_s,
+                predict_time_s=config.uav1_collect_time_s,
+            )
+
+    # Phase 2: Post-scoring comparison against recorded CSV columns
+    total_decisions = 0
+    score_max_diff = 0.0
+    res_max_diff = 0.0
+    selection_mismatches: list[str] = []
+    used_id_mismatches: list[str] = []
+    missing_pilot_violations: list[str] = []
+    noisy_vs_diag_max_diff = 0.0
+    successful_pilot_count = 0
+    missing_pilot_count = 0
+
+    success_example: dict[str, Any] | None = None
+    missing_example: dict[str, Any] | None = None
+
+    for row in csv_rows:
+        case_id = row["case_id"]
+        for gid in GROUP_IDS:
+            total_decisions += 1
+            dec = replayed[(case_id, gid)]
+            rec_score_p = float(row[f"{gid}_score_P_db"])
+            rec_score_q = float(row[f"{gid}_score_Q_db"])
+            rec_res_p = float(row[f"{gid}_residual_mean_P_db"])
+            rec_res_q = float(row[f"{gid}_residual_mean_Q_db"])
+            rec_label = row[f"{gid}_chosen_label"]
+            rec_cell = row[f"{gid}_chosen_cell"]
+            rec_used_ids = row[f"{gid}_step0_selector_used_obs_ids"]
+
+            dp = abs(dec.score_p_db - rec_score_p)
+            dq = abs(dec.score_q_db - rec_score_q)
+            rp = abs(dec.residual_mean_p_db - rec_res_p)
+            rq = abs(dec.residual_mean_q_db - rec_res_q)
+            score_max_diff = max(score_max_diff, dp, dq)
+            res_max_diff = max(res_max_diff, rp, rq)
+
+            if dec.chosen_label != rec_label or _coord_label(dec.chosen_cell) != rec_cell:
+                selection_mismatches.append(
+                    f"{case_id}.{gid}:replayed={dec.chosen_label}/{_coord_label(dec.chosen_cell)}"
+                    f"!=csv={rec_label}/{rec_cell}"
+                )
+            if ";".join(dec.used_observation_ids) != rec_used_ids:
+                used_id_mismatches.append(
+                    f"{case_id}.{gid}:replayed={';'.join(dec.used_observation_ids)}!=csv={rec_used_ids}"
+                )
+
+            pilot_rx = row[f"{gid}_step0_pilot_obs_received"] == "true"
+            if pilot_rx:
+                successful_pilot_count += 1
+                diag_snr = float(row[f"{gid}_step0_pilot_diag_snr_db"])
+                noisy_snr = float(row[f"{gid}_step0_pilot_obs_noisy_snr_db"])
+                noisy_vs_diag_max_diff = max(noisy_vs_diag_max_diff, abs(noisy_snr - diag_snr))
+                if success_example is None and row["deadline_id"] == config.primary_deadline_id and gid == "detour":
+                    success_example = {
+                        "case_id": case_id,
+                        "deadline_id": row["deadline_id"],
+                        "seed": int(row["seed"]),
+                        "group_id": gid,
+                        "record_key": row[f"{gid}_selection_record_key"],
+                        "probe_cell": row[f"{gid}_probe_cell"],
+                        "pilot_attempt_result": row[f"{gid}_step0_pilot_attempt_result"],
+                        "pilot_diag_snr_db": diag_snr,
+                        "pilot_obs_noisy_snr_db": noisy_snr,
+                        "pilot_obs_sample_time_s": float(row[f"{gid}_step0_pilot_obs_sample_time_s"]),
+                        "pilot_obs_received_time_s": float(row[f"{gid}_step0_pilot_obs_received_time_s"]),
+                        "shore_summary_available_time_s": float(row[f"{gid}_step0_shore_summary_available_time_s"]),
+                        "radar_noisy_slant_range_m": float(row[f"{gid}_step0_target_radar_noisy_slant_range_m"]),
+                        "radar_noisy_azimuth_rad": float(row[f"{gid}_step0_target_radar_noisy_azimuth_rad"]),
+                        "radar_received_time_s": row[f"{gid}_step0_target_radar_received_time_s"] or None,
+                        "replayed_score_P_db": dec.score_p_db,
+                        "recorded_score_P_db": rec_score_p,
+                        "replayed_score_Q_db": dec.score_q_db,
+                        "recorded_score_Q_db": rec_score_q,
+                        "max_score_abs_diff_db": max(dp, dq),
+                        "replayed_chosen_label": dec.chosen_label,
+                        "recorded_chosen_label": rec_label,
+                    }
+            else:
+                missing_pilot_count += 1
+                for empty_col in (
+                    f"{gid}_step0_pilot_obs_id",
+                    f"{gid}_step0_pilot_obs_noisy_snr_db",
+                    f"{gid}_step0_pilot_obs_sample_time_s",
+                    f"{gid}_step0_pilot_obs_received_time_s",
+                ):
+                    if row[empty_col] != "":
+                        missing_pilot_violations.append(f"{case_id}.{empty_col}={row[empty_col]!r}")
+                if missing_example is None and row["deadline_id"] == config.primary_deadline_id:
+                    missing_example = {
+                        "case_id": case_id,
+                        "deadline_id": row["deadline_id"],
+                        "seed": int(row["seed"]),
+                        "group_id": gid,
+                        "record_key": row[f"{gid}_selection_record_key"],
+                        "probe_cell": row[f"{gid}_probe_cell"],
+                        "pilot_attempt_result": row[f"{gid}_step0_pilot_attempt_result"],
+                        "pilot_diag_snr_db": float(row[f"{gid}_step0_pilot_diag_snr_db"]),
+                        "pilot_attempt_start_s": float(row[f"{gid}_step0_pilot_attempt_start_s"]),
+                        "pilot_attempt_end_s": float(row[f"{gid}_step0_pilot_attempt_end_s"]),
+                        "pilot_obs_noisy_snr_db": None,
+                        "pilot_obs_received_time_s": None,
+                        "shore_summary_available_time_s": float(row[f"{gid}_step0_shore_summary_available_time_s"]),
+                        "radar_obs_received": row[f"{gid}_step0_target_radar_obs_received"] == "true",
+                        "radar_noisy_slant_range_m": float(row[f"{gid}_step0_target_radar_noisy_slant_range_m"]),
+                        "radar_noisy_azimuth_rad": float(row[f"{gid}_step0_target_radar_noisy_azimuth_rad"]),
+                        "replayed_score_P_db": dec.score_p_db,
+                        "recorded_score_P_db": rec_score_p,
+                        "replayed_score_Q_db": dec.score_q_db,
+                        "recorded_score_Q_db": rec_score_q,
+                        "max_score_abs_diff_db": max(dp, dq),
+                        "replayed_chosen_label": dec.chosen_label,
+                        "recorded_chosen_label": rec_label,
+                    }
+
+    matched = (
+        len(selection_mismatches) == 0
+        and len(used_id_mismatches) == 0
+        and len(missing_pilot_violations) == 0
+        and score_max_diff <= float_tol
+        and res_max_diff <= float_tol
+    )
+    return {
+        "matched": matched,
+        "float_tolerance_db": float(float_tol),
+        "total_pairs_checked": len(csv_rows),
+        "total_decisions_checked": total_decisions,
+        "unique_observation_records_loaded": len(obs_records),
+        "score_max_abs_diff_db": float(score_max_diff),
+        "residual_mean_max_abs_diff_db": float(res_max_diff),
+        "selection_mismatch_count": len(selection_mismatches),
+        "used_obs_id_mismatch_count": len(used_id_mismatches),
+        "missing_pilot_empty_field_violations": len(missing_pilot_violations),
+        "successful_pilot_decisions": successful_pilot_count,
+        "missing_pilot_decisions": missing_pilot_count,
+        "pilot_noisy_vs_diag_max_abs_diff_db": float(noisy_vs_diag_max_diff),
+        "selection_mismatches_sample": selection_mismatches[:10],
+        "used_id_mismatches_sample": used_id_mismatches[:10],
+        "missing_pilot_violations_sample": missing_pilot_violations[:10],
+        "examples": {
+            "successful_probe": success_example,
+            "missing_pilot": missing_example,
+        },
+    }
+
+
+def compare_against_e05_v1_baseline(
+    v1_csv_text: str,
+    v1_1_cases: Sequence[E05PairedCase],
+    *,
+    baseline_commit: str = E05_V1_BASELINE_COMMIT,
+    float_tol: float = 1e-9,
+) -> dict[str, Any]:
+    """Compare E05-v1.1 rows line-by-line against frozen E05-v1 ``paired.csv``."""
+
+    v1_rows = list(csv.DictReader(io.StringIO(v1_csv_text)))
+    v1_by_id = {row["case_id"]: row for row in v1_rows}
+    v1_1_by_id = {c.case_id: c.to_csv_row() for c in v1_1_cases}
+
+    # Exact mapping from E05-v1 column name -> E05-v1.1 column name
+    exact_str_cols: list[tuple[str, str]] = []
+    exact_float_cols: list[tuple[str, str]] = [
+        ("delta_J_team", "delta_J_team"),
+        ("delta_J_target", "delta_J_target"),
+        ("delta_J_other", "delta_J_other"),
+        ("delta_uav0_distance_m", "delta_uav0_distance_m"),
+        ("delta_uav0_flight_time_s", "delta_uav0_flight_time_s"),
+        ("delta_uav0_arrival_time_s", "delta_uav0_arrival_time_s"),
+        ("delta_team_propulsion_j", "delta_team_propulsion_j"),
+        ("delta_team_sensor_j", "delta_team_sensor_j"),
+        ("delta_team_comm_device_j", "delta_team_comm_device_j"),
+        ("delta_team_rf_j", "delta_team_rf_j"),
+        ("delta_team_buoy_tx_j", "delta_team_buoy_tx_j"),
+        ("delta_team_total_energy_j", "delta_team_total_energy_j"),
+        ("delta_team_active_energy_j", "delta_team_active_energy_j"),
+        ("delta_team_waiting_energy_j", "delta_team_waiting_energy_j"),
+    ]
+    exact_str_cols.extend(
+        [
+            ("selection_changed", "selection_changed"),
+            ("selection_changed_and_uav1_delivery_changed", "selection_changed_and_uav1_delivery_changed"),
+        ]
+    )
+    for prefix in ("direct", "detour"):
+        exact_str_cols.extend(
+            [
+                (f"{prefix}_probe_cell", f"{prefix}_probe_cell"),
+                (f"{prefix}_step0_radar_received", f"{prefix}_step0_target_radar_obs_received"),
+                (f"{prefix}_step0_pilot_received", f"{prefix}_step0_pilot_obs_received"),
+                (f"{prefix}_step0_pilot_result", f"{prefix}_step0_pilot_attempt_result"),
+                (f"{prefix}_chosen_label", f"{prefix}_chosen_label"),
+                (f"{prefix}_chosen_cell", f"{prefix}_chosen_cell"),
+                (f"{prefix}_target_collected", f"{prefix}_target_collected"),
+                (f"{prefix}_target_collect_step", f"{prefix}_target_collect_step"),
+                (f"{prefix}_target_delivered_on_time", f"{prefix}_target_delivered_on_time"),
+                (f"{prefix}_target_delivery_step", f"{prefix}_target_delivery_step"),
+                (f"{prefix}_target_final_location", f"{prefix}_target_final_location"),
+                (f"{prefix}_target_expired", f"{prefix}_target_expired"),
+                (f"{prefix}_other_collected", f"{prefix}_other_collected"),
+                (f"{prefix}_other_collect_step", f"{prefix}_other_collect_step"),
+                (f"{prefix}_other_delivered_on_time", f"{prefix}_other_delivered_on_time"),
+                (f"{prefix}_other_delivery_step", f"{prefix}_other_delivery_step"),
+                (f"{prefix}_other_final_location", f"{prefix}_other_final_location"),
+                (f"{prefix}_other_expired", f"{prefix}_other_expired"),
+                (f"{prefix}_delivered_bits_sum", f"{prefix}_delivered_bits_sum"),
+            ]
+        )
+        exact_float_cols.extend(
+            [
+                (f"{prefix}_step0_pilot_snr_db", f"{prefix}_step0_pilot_diag_snr_db"),
+                (f"{prefix}_step0_pilot_sample_time_s", f"{prefix}_step0_pilot_attempt_start_s"),
+                (f"{prefix}_step0_pilot_received_time_s", f"{prefix}_step0_pilot_attempt_end_s"),
+                (f"{prefix}_residual_mean_P_db", f"{prefix}_residual_mean_P_db"),
+                (f"{prefix}_residual_mean_Q_db", f"{prefix}_residual_mean_Q_db"),
+                (f"{prefix}_score_P_db", f"{prefix}_score_P_db"),
+                (f"{prefix}_score_Q_db", f"{prefix}_score_Q_db"),
+                (f"{prefix}_target_collect_time_s", f"{prefix}_target_collect_start_time_s"),
+                (f"{prefix}_target_delivery_time_s", f"{prefix}_target_delivery_complete_time_s"),
+                (f"{prefix}_target_collect_snr_db", f"{prefix}_target_collect_snr_db"),
+                (f"{prefix}_target_upload_snr_db", f"{prefix}_target_upload_snr_db"),
+                (f"{prefix}_J_target", f"{prefix}_J_target"),
+                (f"{prefix}_other_collect_time_s", f"{prefix}_other_collect_start_time_s"),
+                (f"{prefix}_other_delivery_time_s", f"{prefix}_other_delivery_complete_time_s"),
+                (f"{prefix}_other_collect_snr_db", f"{prefix}_other_collect_snr_db"),
+                (f"{prefix}_other_upload_snr_db", f"{prefix}_other_upload_snr_db"),
+                (f"{prefix}_J_other", f"{prefix}_J_other"),
+                (f"{prefix}_J_team", f"{prefix}_J_team"),
+                (f"{prefix}_env_reward_sum", f"{prefix}_env_reward_sum"),
+                (f"{prefix}_uav0_propulsion_j", f"{prefix}_uav0_propulsion_j"),
+                (f"{prefix}_uav1_propulsion_j", f"{prefix}_uav1_propulsion_j"),
+                (f"{prefix}_team_propulsion_j", f"{prefix}_team_propulsion_j"),
+                (f"{prefix}_team_sensor_j", f"{prefix}_team_sensor_j"),
+                (f"{prefix}_team_comm_device_j", f"{prefix}_team_comm_device_j"),
+                (f"{prefix}_team_rf_j", f"{prefix}_team_rf_j"),
+                (f"{prefix}_team_buoy_tx_j", f"{prefix}_team_buoy_tx_j"),
+                (f"{prefix}_team_total_energy_j", f"{prefix}_team_total_energy_j"),
+                (f"{prefix}_team_active_energy_j", f"{prefix}_team_active_energy_j"),
+                (f"{prefix}_team_waiting_energy_j", f"{prefix}_team_waiting_energy_j"),
+            ]
+        )
+
+    mismatches: list[str] = []
+    max_diff = 0.0
+    checked_rows = 0
+
+    for case_id, r_new in v1_1_by_id.items():
+        if case_id not in v1_by_id:
+            mismatches.append(f"missing_in_v1:{case_id}")
+            continue
+        r_old = v1_by_id[case_id]
+        checked_rows += 1
+        for c_old, c_new in exact_str_cols:
+            if r_old[c_old] != r_new[c_new]:
+                mismatches.append(f"{case_id}.{c_old}->{c_new}:{r_old[c_old]!r}!={r_new[c_new]!r}")
+        for c_old, c_new in exact_float_cols:
+            vo = r_old[c_old]
+            vn = r_new[c_new]
+            if (vo == "") != (vn == ""):
+                mismatches.append(f"{case_id}.{c_old}->{c_new}:{vo!r}!={vn!r}")
+                continue
+            if vo == "":
+                continue
+            diff = abs(float(vo) - float(vn))
+            max_diff = max(max_diff, diff)
+            if diff > float_tol:
+                mismatches.append(f"{case_id}.{c_old}->{c_new}:{vo}!={vn}(diff={diff})")
+
+    return {
+        "baseline_commit": baseline_commit,
+        "matched": len(mismatches) == 0 and checked_rows == len(v1_1_cases),
+        "rows_checked": checked_rows,
+        "columns_checked_per_row": len(exact_str_cols) + len(exact_float_cols),
+        "float_tolerance": float(float_tol),
+        "max_abs_diff": float(max_diff),
+        "mismatch_count": len(mismatches),
+        "mismatches_sample": mismatches[:10],
+    }
+
+
+def load_git_file_text(repo_root: Path, commit_sha: str, rel_path: str) -> str | None:
+    """Read a historical file from git without modifying the working tree."""
+
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"{commit_sha}:{rel_path}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return proc.stdout
+    except Exception:
+        return None
 
 
 def _compare_nested(
@@ -2273,7 +3188,7 @@ def compare_e05_runs(
     *,
     float_tol: float = 1e-12,
 ) -> dict[str, Any]:
-    """Verify full row-by-row (all CSV fields) and recursive summary consistency."""
+    """Verify full row-by-row (all CSV fields), JSONL observations, and recursive summary consistency."""
 
     row_mismatches: list[str] = []
     row_max_diff = 0.0
@@ -2297,6 +3212,18 @@ def compare_e05_runs(
                 elif lv != rv:
                     row_mismatches.append(f"{left.case_id}.{field}:{lv!r}!={rv!r}")
 
+    obs_mismatches: list[str] = []
+    obs_max_diff = [0.0]
+    _compare_nested(
+        first.selection_records,
+        second.selection_records,
+        path="selection_records",
+        float_tol=float_tol,
+        skip_keys=frozenset(),
+        mismatches=obs_mismatches,
+        max_diff=obs_max_diff,
+    )
+
     summary_mismatches: list[str] = []
     summary_max_diff = [0.0]
     _compare_nested(
@@ -2304,35 +3231,31 @@ def compare_e05_runs(
         second.summary,
         path="",
         float_tol=float_tol,
-        skip_keys=frozenset({"rerun_consistency", "run_metadata"}),
+        skip_keys=frozenset({"rerun_consistency", "run_metadata", "offline_selection_replay", "v1_baseline_comparison"}),
         mismatches=summary_mismatches,
         max_diff=summary_max_diff,
     )
 
-    matched = (len(row_mismatches) == 0) and (len(summary_mismatches) == 0)
+    matched = (
+        len(row_mismatches) == 0
+        and len(obs_mismatches) == 0
+        and len(summary_mismatches) == 0
+    )
     return {
         "matched": matched,
         "cases_checked": len(first.cases),
         "fields_per_case_checked": len(E05_PAIRED_CSV_FIELDS),
+        "selection_records_checked": len(first.selection_records),
         "row_max_abs_diff": float(row_max_diff),
+        "observation_record_max_abs_diff": float(obs_max_diff[0]),
         "summary_max_abs_diff": float(summary_max_diff[0]),
         "row_mismatch_count": len(row_mismatches),
+        "observation_record_mismatch_count": len(obs_mismatches),
         "summary_mismatch_count": len(summary_mismatches),
         "row_mismatches_sample": row_mismatches[:10],
+        "observation_mismatches_sample": obs_mismatches[:10],
         "summary_mismatches_sample": summary_mismatches[:10],
     }
-
-
-def write_e05_paired_csv(cases: Sequence[E05PairedCase], path: str | Path) -> None:
-    """Write all E05 paired rows to CSV."""
-
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(E05_PAIRED_CSV_FIELDS))
-        writer.writeheader()
-        for item in cases:
-            writer.writerow(item.to_csv_row())
 
 
 def write_e05_summary_json(summary: Mapping[str, Any], path: str | Path) -> None:
@@ -2388,9 +3311,15 @@ def render_e05_report_md(
     result: E05RunResult,
     *,
     reproduce_command: str,
+    verify_command: str = (
+        "python scripts/verify_e05_selection.py "
+        "--config configs/scenarios/e05.yaml "
+        "--paired-csv docs/experiments/results/E05/paired.csv "
+        "--observations-jsonl docs/experiments/results/E05/selection_observations.jsonl"
+    ),
     pytest_summary: str = "not_recorded_in_cli",
 ) -> str:
-    """Render the Chinese E05 report strictly from observed run data."""
+    """Render the Chinese E05-v1.1 report strictly from observed run data."""
 
     s = result.summary
     ver = s["verifications"]
@@ -2398,27 +3327,26 @@ def render_e05_report_md(
     env_meta = s["environment"]
     boot = s["bootstrap"]
     rerun = s.get("rerun_consistency")
+    offline = s.get("offline_selection_replay")
+    v1_cmp = s.get("v1_baseline_comparison")
 
     primary_id = s["primary_deadline_id"]
     primary = s["deadlines"][primary_id]
     other_ids = [d.deadline_id for d in result.config.deadlines if d.deadline_id != primary_id]
 
     lines: list[str] = [
-        "# E05 实验报告：提前探测链路，能否抵偿绕行的交付代价？",
+        "# E05-v1.1 实验报告：提前探测链路与公开观测选点复现",
         "",
         "## 1. 核心结论摘要",
         "",
         "### 测试内容",
         (
-            f"在 E04 相同的物理、噪声、链路（`other_loss=35 dB`、`residual_sigma=4 dB`、"
-            f"`residual_length=200 m`、`residual_tau=60 s`）、0 dB 门限、100 m 物理格与双浮标锚点下，"
-            f"使用与 E01–E04 独立的 `{s['seeds']['count']}` 个世界种子（`{s['seeds']['start']}..{s['seeds']['end']}`），"
-            f"在统一 8 步窗口（步 0–7，共 128 s）内对两组固定路线做配对比较："
-            f"**直达并顺路测量**（一号机 `(2,8)->(3,8)->(5,8)`，300 m）与"
-            f"**绕行并提前测量**（一号机 `(2,8)->(1,8)->(5,8)`，500 m）。"
-            f"两组在步 0 均以带噪雷达（10 s）和锚点指向导频（12 s）测量 `buoy_target`，16 s 共享摘要后调用同一公开规则在 "
-            f"`P=(1,8)` 与 `Q=(2,9)` 之间为二号机选点，并在实际采集时于 `PhasedMissionEnv` 内部执行同帧雷达扫描与接收波束对准。"
-            f"考察一号机主场景截止步 5（`deadline_5`）及宽松对照截止步 7（`deadline_7`），二号机截止步固定为 2。"
+            f"本轮执行 `{s['task_version']}` 修订，在完全沿用 E05-v1（冻结结果 `{E05_V1_BASELINE_COMMIT[:7]}`）的物理、"
+            f"噪声、链路（`other_loss=35 dB`、`residual_sigma=4 dB`、`residual_length=200 m`、`residual_tau=60 s`）、"
+            f"0 dB 门限、100 m 物理格、双浮标锚点、独立种子 `100..599`（500 个）与两档截止期（`deadline_5`、`deadline_7`）"
+            f"的基础上，补录首帧完整带噪雷达与导频公开观测明细（`selection_observations.jsonl`），"
+            f"在表中严格区分物理诊断值（`CommEvent`）、成功接收的公开带噪读数（`Observation.value`）与 16 s 岸站摘要可用时刻，"
+            f"并仅凭导出的公开观测文件与公开先验离线重算全部 1,000 对 / 2,000 个路线选点决定。"
         ),
         "",
         "### 主要发现",
@@ -2427,40 +3355,58 @@ def render_e05_report_md(
     for did in other_ids:
         lines.append(_describe_delta_finding(s["deadlines"][did]["label"], s["deadlines"][did]))
 
-    # Check if threshold nearly always passed or if detour lost on UAV-0
     p_deliv = primary["group_delivery"]
+    lines.append(
+        f"- **原值交付与门限表现（主场景 `deadline_5`）**：直达组全队平均准时交付 "
+        f"`{_fmt_num(p_deliv['direct']['mean_J_team'], 2)}` 加权比特（二号机送达率 "
+        f"{_fmt_pct(p_deliv['direct']['uav1_target_delivery_rate'])}，一号机送达率 "
+        f"{_fmt_pct(p_deliv['direct']['uav0_other_delivery_rate'])}）；绕行组为 "
+        f"`{_fmt_num(p_deliv['detour']['mean_J_team'], 2)}` 加权比特（二号机送达率 "
+        f"{_fmt_pct(p_deliv['detour']['uav1_target_delivery_rate'])}，一号机送达率 "
+        f"{_fmt_pct(p_deliv['detour']['uav0_other_delivery_rate'])}）。"
+    )
+    if offline is not None:
+        lines.append(
+            f"- **公开观测离线复算与缺测核验**：仅读取 `selection_observations.jsonl` 与配置公开先验，"
+            f"离线重算 `{offline['total_decisions_checked']}` 个路线选点（1,000 对 × 2 路线），"
+            f"分数最大绝对差 `{offline['score_max_abs_diff_db']:.3e} dB`（容差 `{offline['float_tolerance_db']:.1e} dB`），"
+            f"选点不符数 `{offline['selection_mismatch_count']}`，观测 ID 不符数 `{offline['used_obs_id_mismatch_count']}`；"
+            f"成功导频的带噪读数与物理诊断 SNR 最大相差 `{offline['pilot_noisy_vs_diag_max_abs_diff_db']:.6f} dB`；"
+            f"`{offline['missing_pilot_decisions']}` 条缺测行（种子 132、150、547、584 在两档截止期的绕行路线）"
+            f"的公开导频观测 ID、带噪 SNR、采样与接收时刻全部为空（违规数 `{offline['missing_pilot_empty_field_violations']}`），"
+            f"同时保留物理诊断值与失败原因。"
+        )
+    if v1_cmp is not None:
+        lines.append(
+            f"- **与 E05-v1 冻结基线（`{v1_cmp['baseline_commit'][:7]}`）逐行核对**："
+            f"共核对 `{v1_cmp['rows_checked']}` 行 × `{v1_cmp['columns_checked_per_row']}` 项历史字段"
+            f"（选点、逐包采集/到岸、团队收益、胜平负与分项能耗），"
+            f"`matched={v1_cmp['matched']}`，最大数值差 `{v1_cmp['max_abs_diff']:.3e}`，不符数 `{v1_cmp['mismatch_count']}`。"
+        )
+
     lines.extend(
         [
-            (
-                f"- **原值交付与门限表现（主场景 `deadline_5`）**：直达组全队平均准时交付 "
-                f"`{_fmt_num(p_deliv['direct']['mean_J_team'], 2)}` 加权比特（二号机送达率 "
-                f"{_fmt_pct(p_deliv['direct']['uav1_target_delivery_rate'])}，一号机送达率 "
-                f"{_fmt_pct(p_deliv['direct']['uav0_other_delivery_rate'])}）；绕行组为 "
-                f"`{_fmt_num(p_deliv['detour']['mean_J_team'], 2)}` 加权比特（二号机送达率 "
-                f"{_fmt_pct(p_deliv['detour']['uav1_target_delivery_rate'])}，一号机送达率 "
-                f"{_fmt_pct(p_deliv['detour']['uav0_other_delivery_rate'])}）。"
-            ),
             (
                 f"- **代价拆解**：绕行固定多飞 `{_fmt_num(primary['distance_time_and_energy']['delta_uav0_distance_m_mean'], 1)} m`、"
                 f"多花 `{_fmt_num(primary['distance_time_and_energy']['delta_uav0_flight_time_s_mean'], 1)} s` 飞行时间与 "
                 f"`{_fmt_num(primary['distance_time_and_energy']['delta_uav0_arrival_time_s_mean'], 1)} s`（2 步）到达自身服务点延迟；"
                 f"8 步统一任务窗内全队总能耗差 `{_fmt_num(primary['distance_time_and_energy']['delta_energy_mean_j']['team_total_energy_j'], 2, signed=True)} J`"
                 f"（活跃阶段差 `{_fmt_num(primary['distance_time_and_energy']['delta_energy_mean_j']['team_active_energy_j'], 2, signed=True)} J`，"
-                f"完成后原地等待能耗差 `{_fmt_num(primary['distance_time_and_energy']['delta_energy_mean_j']['team_waiting_energy_j'], 2, signed=True)} J`）。"
+                f"等待阶段差 `{_fmt_num(primary['distance_time_and_energy']['delta_energy_mean_j']['team_waiting_energy_j'], 2, signed=True)} J`）。"
             ),
             "",
             "### 对应问题",
             (
-                "本实验直接回答研究问题 R1 的核心机制检验：在保留同帧雷达扫描与波束对准的前提下，"
-                "一号机专门绕行 200 m 提前探测二号机候选点 `P` 并将摘要共享给岸站选点，二号机因此获得的额外准时交付"
-                "是否足以抵偿一号机晚 2 步抵达自身服务点（减少重试机会、推迟上传）造成的损失。"
+                "本轮修订回应 E05-v1 复核指出的公开记录缺口，确保所有首帧带噪观测（雷达斜距/方位角、导频 SNR）"
+                "与岸站 16 s 选点输入均可脱离隐藏真值独立复算，为下一轮 E06 观测屏蔽消融提供经核实的公开数据基线。"
             ),
             "",
             "### 证据边界",
             (
                 "- 本实验仅衡量预设两条固定直线航路与公开均值选点规则之间的配对净差，不声称代表最优多机调度、RL 或树搜索上限。\n"
                 "- 结论受当前 E04 物理参数（0 dB 门限、`other_loss=35 dB`、4 dB 残差标准差、200 m 空间相关长度、60 s 时间常数）及特定几何构型约束。\n"
-                "- 未对绕行或地图刷新附加任何人工奖励，也未将焦耳能耗折算为比特；能耗与时间成本单独列报。"
+                "- 外生世界一致性核验以各环境步提交末的隐藏状态快照（步 0–7 步末：16 s, 32 s, ..., 128 s）为单位进行比对。\n"
+                "- 等待阶段能耗既包含数据包已到岸或已过截止期后的原地悬停，也包含**截止步内剩余步数已不足以完成“先采集、后上传”时的原地等待**（例如二号机在步 1 采集失败后，步 2 已到截止步且无法再采集并上传）。"
             ),
             "",
             "## 2. 实验设置、代码追溯与审计核验",
@@ -2473,31 +3419,82 @@ def render_e05_report_md(
             f"| 配置文件 | `{s['config_relpath']}`（SHA-256: `{s['config_sha256']}`） |",
             f"| 世界种子 | `{s['seeds']['start']}..{s['seeds']['end']}`（共 `{s['seeds']['count']}` 个，独立于 E01–E04 的 0–99） |",
             f"| Bootstrap 设置 | 共同种子重采样 `{boot['resamples']}` 次，置信水平 `{boot['confidence_level']}`，随机种子 `{boot['seed']}` |",
-            f"| 计划/有效/失败样本 | `{sc['total_planned_cases']} / {sc['total_valid_cases']} / {sc['total_failed_cases']}` |",
+            f"| 计划/有效/失败样本 | `{sc['total_planned_cases']} / {sc['total_valid_cases']} / {sc['total_failed_cases']}`（公开观测 JSONL `{sc['selection_observation_records']}` 条，覆盖 `{sc['total_route_selection_decisions']}` 个路线选点） |",
             f"| 运行环境 | Python `{env_meta['python_version']}`，NumPy `{env_meta['numpy_version']}`，PyYAML `{env_meta['pyyaml_version']}`，OS `{env_meta['platform']}` |",
             f"| 自动化测试 | `{pytest_summary}` |",
-            f"| 复现命令 | `{reproduce_command}` |",
+            f"| 实验复现命令 | `{reproduce_command}` |",
+            f"| 离线选点核验命令 | `{verify_command}` |",
             "",
             "### 核验结果",
             "",
             "| 核验项 | 结果 | 关键数值 |",
             "| --- | --- | --- |",
-            f"| 外生物理过程逐时刻对齐（风/浮标/残差） | `{'PASS' if ver['exogenous_world_aligned']['matched'] else 'FAIL'}` | max_abs_diff = `{ver['exogenous_world_aligned']['max_abs_diff']:.3e}` |",
+            f"| 外生物理过程逐环境步末对齐（16..128 s） | `{'PASS' if ver['exogenous_world_aligned']['matched'] else 'FAIL'}` | max_abs_diff = `{ver['exogenous_world_aligned']['max_abs_diff']:.3e}` |",
             f"| 逐包差值恒等式 `ΔJ_team == ΔJ_target + ΔJ_other` | `{'PASS' if ver['delta_J_decomposition_identity']['exact_identity'] else 'FAIL'}` | max_abs_residual = `{ver['delta_J_decomposition_identity']['max_abs_residual']:.3e}` |",
             f"| 独立到岸台账 vs 环境奖励/比特/包状态核对 | `{'PASS' if ver['independent_ledger_reconciled']['all_matched'] else 'FAIL'}` | 全部 1,000 对逐包核对一致 |",
             f"| 推进能耗末值 vs 逐步增量累加核对 | `{'PASS' if ver['propulsion_energy_reconciled']['all_matched'] else 'FAIL'}` | 全部 1,000 对逐机核对一致 |",
+            f"| 缺测导频公开字段置空审计 | `{'PASS' if ver['missing_pilot_public_fields_audit']['all_public_fields_empty_on_missing'] else 'FAIL'}` | missing_rows=`{ver['missing_pilot_public_fields_audit']['missing_pilot_route_rows']}`，全部公开字段为空 |",
+            f"| 跨截止期首帧公开观测一致性（复用前核对） | `{'PASS' if ver['cross_deadline_step0_observations']['all_identical_across_deadlines'] else 'FAIL'}` | identical=`{ver['cross_deadline_step0_observations']['identical_seed_route_groups']}`，divergent=`{ver['cross_deadline_step0_observations']['divergent_seed_route_groups']}` |",
             f"| 飞行包线失效率 | `{'无飞行失效' if not ver['any_flight_failure_observed'] else '存在飞行失效'}` | any_flight_failure = `{ver['any_flight_failure_observed']}` |",
         ]
     )
+    if offline is not None:
+        lines.append(
+            f"| 离线公开观测重算 2,000 个选点 | `{'PASS' if offline['matched'] else 'FAIL'}` | "
+            f"decisions=`{offline['total_decisions_checked']}`, "
+            f"score_max_diff=`{offline['score_max_abs_diff_db']:.3e} dB` (tol=`{offline['float_tolerance_db']:.1e}`), "
+            f"selection_mismatches=`{offline['selection_mismatch_count']}` |"
+        )
+    if v1_cmp is not None:
+        lines.append(
+            f"| 对照 E05-v1 冻结结果（`{v1_cmp['baseline_commit'][:7]}`）逐行核对 | "
+            f"`{'PASS' if v1_cmp['matched'] else 'FAIL'}` | "
+            f"rows=`{v1_cmp['rows_checked']}`x`{v1_cmp['columns_checked_per_row']}`, "
+            f"max_diff=`{v1_cmp['max_abs_diff']:.3e}` (tol=`{v1_cmp['float_tolerance']:.1e}`), "
+            f"mismatches=`{v1_cmp['mismatch_count']}` |"
+        )
     if rerun is not None:
         lines.append(
-            f"| 二次正式复跑一致性（全字段 + 全摘要） | `{'PASS' if rerun['matched'] else 'FAIL'}` | "
+            f"| 二次正式复跑一致性（全表 + JSONL + 全摘要） | `{'PASS' if rerun['matched'] else 'FAIL'}` | "
             f"rows={rerun['cases_checked']}x{rerun['fields_per_case_checked']}, "
+            f"jsonl={rerun['selection_records_checked']}, "
             f"row_max_diff=`{rerun['row_max_abs_diff']:.3e}`, "
+            f"obs_max_diff=`{rerun['observation_record_max_abs_diff']:.3e}`, "
             f"summary_max_diff=`{rerun['summary_max_abs_diff']:.3e}` |"
         )
 
-    lines.extend(["", "## 3. 配对交付结果（按截止期分列）", ""])
+    # Section 3: Offline Replay Examples (1 successful probe + 1 missing pilot)
+    if offline is not None:
+        ex_ok = offline["examples"]["successful_probe"]
+        ex_miss = offline["examples"]["missing_pilot"]
+        lines.extend(
+            [
+                "",
+                "## 3. 公开观测离线选点抽例核验",
+                "",
+                "下表展示离线核验脚本仅凭 `selection_observations.jsonl` 与公开先验重建 16 s 后验并重算 30 s 预测分数的两个典型样本（1 个成功探测例、1 个导频缺测例）：",
+                "",
+                "| 字段 | 成功探测抽例 | 导频缺测抽例 |",
+                "| --- | --- | --- |",
+            ]
+        )
+        if ex_ok is not None and ex_miss is not None:
+            lines.extend(
+                [
+                    f"| 案例 / 路线 / 外键 | `{ex_ok['case_id']}` / `{ex_ok['group_id']}` / `{ex_ok['record_key']}` | `{ex_miss['case_id']}` / `{ex_miss['group_id']}` / `{ex_miss['record_key']}` |",
+                    f"| 首帧探测点 | `{ex_ok['probe_cell']}` | `{ex_miss['probe_cell']}` |",
+                    f"| 导频尝试结果（`CommEvent`） | `{ex_ok['pilot_attempt_result']}` | `{ex_miss['pilot_attempt_result']}` |",
+                    f"| 导频物理诊断 SNR（`CommEvent.snr_db`） | `{ex_ok['pilot_diag_snr_db']:.6f} dB` | `{ex_miss['pilot_diag_snr_db']:.6f} dB` |",
+                    f"| 导频公开带噪 SNR（`Observation.value[0]`） | `{ex_ok['pilot_obs_noisy_snr_db']:.6f} dB` | `空 (null)` |",
+                    f"| 导频采样 / 实际接收 / 岸站可用时刻 | `{ex_ok['pilot_obs_sample_time_s']:.1f} s` / `{ex_ok['pilot_obs_received_time_s']:.1f} s` / `{ex_ok['shore_summary_available_time_s']:.1f} s` | 尝试 `{ex_miss['pilot_attempt_start_s']:.1f}–{ex_miss['pilot_attempt_end_s']:.1f} s`；公开接收 `空 (null)`；岸站摘要 `{ex_miss['shore_summary_available_time_s']:.1f} s` |",
+                    f"| 目标雷达带噪斜距 / 方位角 | `{ex_ok['radar_noisy_slant_range_m']:.6f} m` / `{ex_ok['radar_noisy_azimuth_rad']:.6f} rad`（接口 `received_time_s=null`） | `{ex_miss['radar_noisy_slant_range_m']:.6f} m` / `{ex_miss['radar_noisy_azimuth_rad']:.6f} rad`（雷达仍成功接收） |",
+                    f"| 离线重算 vs 表记 `score_P` (dB) | `{ex_ok['replayed_score_P_db']:.9f}` vs `{ex_ok['recorded_score_P_db']:.9f}` | `{ex_miss['replayed_score_P_db']:.9f}` vs `{ex_miss['recorded_score_P_db']:.9f}` |",
+                    f"| 离线重算 vs 表记 `score_Q` (dB) | `{ex_ok['replayed_score_Q_db']:.9f}` vs `{ex_ok['recorded_score_Q_db']:.9f}` | `{ex_miss['replayed_score_Q_db']:.9f}` vs `{ex_miss['recorded_score_Q_db']:.9f}` |",
+                    f"| 离线重算 vs 表记选点（最大分数差） | `{ex_ok['replayed_chosen_label']}` == `{ex_ok['recorded_chosen_label']}`（`{ex_ok['max_score_abs_diff_db']:.3e} dB`） | `{ex_miss['replayed_chosen_label']}` == `{ex_miss['recorded_chosen_label']}`（平局选 P，`{ex_miss['max_score_abs_diff_db']:.3e} dB`） |",
+                ]
+            )
+
+    lines.extend(["", "## 4. 配对交付结果（按截止期分列）", ""])
     lines.extend(
         [
             "| 截止期场景 | 指标 | 均值 (`绕行 - 直达`) | 95% Bootstrap CI | 胜 / 平 / 负（种子数） |",
@@ -2520,7 +3517,7 @@ def render_e05_report_md(
                 f"`{w['detour_wins']} / {w['ties']} / {w['detour_losses']}` |"
             )
 
-    lines.extend(["", "## 4. 原始准时交付、送达率与过期统计", ""])
+    lines.extend(["", "## 5. 原始准时交付、送达率与过期统计", ""])
     lines.extend(
         [
             "| 截止期场景 | 组别 | 平均全队准时比特 | 累计准时比特 | 二号机送达率（送达/过期） | 一号机送达率（送达/过期） | 一号机平均采集尝试 |",
@@ -2539,11 +3536,11 @@ def render_e05_report_md(
                 f"`{_fmt_num(gd['uav0_other_mean_collect_attempts'], 3)}` |"
             )
 
-    lines.extend(["", "## 5. 步 0 探测送达、16 s 选点改派与信道诊断", ""])
+    lines.extend(["", "## 6. 步 0 探测送达、16 s 选点改派与信道诊断", ""])
     lines.extend(
         [
-            "| 截止期场景 | 直达导频送达/缺失 | 绕行导频送达/缺失 | 直达选 P/Q | 绕行选 P/Q | 选点不同次数（比例） | 选点不同且改变二号机交付（增益/损失） |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
+            "| 截止期场景 | 直达导频送达/缺失 | 绕行导频送达/缺失 | 带噪 vs 诊断 SNR 最大差 | 直达选 P/Q | 绕行选 P/Q | 选点不同次数（比例） | 选点不同且改变二号机交付（增益/损失） |",
+            "| --- | --- | --- | ---: | --- | --- | --- | --- |",
         ]
     )
     for d in result.config.deadlines:
@@ -2552,6 +3549,7 @@ def render_e05_report_md(
         lines.append(
             f"| {ds['label']} | `{sp['direct_step0_pilot_received_count']} / {sp['direct_step0_pilot_missing_count']}` | "
             f"`{sp['detour_step0_pilot_received_count']} / {sp['detour_step0_pilot_missing_count']}` | "
+            f"`{_fmt_num(sp['step0_pilot_noisy_vs_diag_max_abs_diff_db'], 4)} dB` | "
             f"`{sp['direct_chosen_P_count']} / {sp['direct_chosen_Q_count']}` | "
             f"`{sp['detour_chosen_P_count']} / {sp['detour_chosen_Q_count']}` | "
             f"`{sp['selection_changed_count']}` ({_fmt_pct(sp['selection_changed_rate'])}) | "
@@ -2559,10 +3557,10 @@ def render_e05_report_md(
             f"(`+{sp['selection_changed_and_uav1_gain_count']} / -{sp['selection_changed_and_uav1_loss_count']}`) |"
         )
 
-    lines.extend(["", "## 6. 额外航程、时间延迟与分项能耗（8 步统一任务窗）", ""])
+    lines.extend(["", "## 7. 额外航程、时间延迟与分项能耗（8 步统一任务窗）", ""])
     lines.extend(
         [
-            "注：统一运行步 0–7（128 s）。已完成交付或已过截止期的无人机在原服务点悬停等待，因此下表同时给出全窗分项能耗以及活跃阶段与等待阶段的拆分。",
+            "注：统一运行步 0–7（128 s）。已完成交付、已过截止期，或截止步内剩余步数已不足以“先采集、后上传”的无人机均在原服务点悬停等待，下表同时列报全窗分项能耗及活跃/等待阶段拆分。",
             "",
             "| 截止期场景 | 组别 | 一号机航程 (m) | 一号机飞行时间 (s) | 推进能耗 (J) | 传感 (J) | 通信设备 (J) | 射频 (J) | 浮标发射 (J) | 全窗总能耗 (J) | 活跃阶段 (J) | 等待阶段 (J) |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -2604,11 +3602,27 @@ def render_e05_report_md(
     lines.extend(
         [
             "",
-            "## 7. 产物清单",
+            "## 8. E05-v1 与 E05-v1.1 字段对照及语义说明",
             "",
-            "- `docs/experiments/results/E05/report.md`：本实验报告。",
-            "- `docs/experiments/results/E05/summary.json`：完整结构化统计摘要、审计与复跑校验结果。",
-            f"- `docs/experiments/results/E05/paired.csv`：共 `{len(result.cases)}` 行配对明细（每种截止期 × 500 个世界种子），包含全部公开探测、选点分数、采集/到岸状态、逐包收益、航程与分项能耗，支持独立重算。",
+            "| E05-v1 原字段（前缀 `direct_`/`detour_`） | E05-v1.1 修订字段 | 数据来源与精确语义 |",
+            "| --- | --- | --- |",
+            "| `step0_pilot_result` | `step0_pilot_attempt_result` | `CommEvent(kind='pilot').result`：物理传输尝试状态（`success` / `channel_failure`） |",
+            "| `step0_pilot_snr_db` | `step0_pilot_diag_snr_db` | `CommEvent(kind='pilot').snr_db`：物理链路诊断 SNR（含缺测尝试） |",
+            "| `step0_pilot_sample_time_s` / `step0_pilot_received_time_s` | `step0_pilot_attempt_start_s` / `step0_pilot_attempt_end_s` | `CommEvent.start_s`（12.0 s）与 `end_s`（12.4 s）：导频传输尝试起止时刻 |",
+            "| （原表缺失） | `step0_pilot_obs_received` / `step0_pilot_obs_id` / `step0_pilot_obs_noisy_snr_db` / `step0_pilot_obs_sample_time_s` / `step0_pilot_obs_received_time_s` | `Observation(source=COMM_PILOT)`：仅成功接收时填入带噪 SNR（dB）、采样（12.0 s）与实际接收完成时刻（12.4 s）；**缺测时全部置空** |",
+            "| `step0_radar_received` | `step0_target_radar_obs_received` + `step0_target_radar_obs_id` / `sample_time_s` / `received_time_s` / `noisy_slant_range_m` / `noisy_azimuth_rad` | `Observation(source=RADAR, subject='buoy:buoy_target')`：带噪斜距（m）与方位角（rad）；雷达接口 `received_time_s` 实值为 `null`（空），统一在 16 s 随步末摘要可用 |",
+            "| （原表缺失） | `step0_shore_summary_available_time_s` + `step0_emitted_obs_ids` / `step0_shore_available_obs_ids` / `step0_selector_used_obs_ids` + `selection_record_key` | 区分 12.4 s 导频接收完成与 16.0 s 岸站摘要可用；`selection_record_key` 关联 `selection_observations.jsonl` 整批公开观测 |",
+            "| `target_collect_time_s` / `other_collect_time_s` | `*_collect_start_time_s` & `*_collect_end_time_s` | 区分采集传输开始时刻（`CommEvent.start_s`）与完整采集结束时刻（`CommEvent.end_s`） |",
+            "| `target_delivery_time_s` / `other_delivery_time_s` | `*_upload_start_time_s` & `*_delivery_complete_time_s` | 区分上传开始时刻（`CommEvent.start_s`）与到岸完整接收完成时刻（`CommEvent.end_s`） |",
+            "| `team_waiting_energy_j` | `team_waiting_energy_j`（语义补充说明） | 含任务完成后、已过期后、以及截止步内剩余步数不足以再“采集+上传”时的原地悬停等待能耗 |",
+            "| `exogenous_world_max_diff` | `exogenous_world_max_diff`（语义补充说明） | 步 0–7 每个已提交环境步末（16..128 s）全网格风、双浮标与链路残差真值的最大绝对差 |",
+            "",
+            "## 9. 产物清单",
+            "",
+            "- `docs/experiments/results/E05/report.md`：本实验报告（E05-v1.1）。",
+            "- `docs/experiments/results/E05/summary.json`：完整结构化统计摘要、离线 2,000 选点核验、E05-v1 对照与复跑校验结果。",
+            f"- `docs/experiments/results/E05/paired.csv`：共 `{len(result.cases)}` 行配对明细（2 截止期 × 500 种子，{len(E05_PAIRED_CSV_FIELDS)} 列）。",
+            f"- `docs/experiments/results/E05/selection_observations.jsonl`：共 `{len(result.selection_records)}` 条严格 JSONL 首帧公开观测记录（已逐项核对两档截止期完全一致后按 `(seed, group_id)` 外键关联，覆盖全部 2,000 个路线选点）。",
             "",
         ]
     )
