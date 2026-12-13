@@ -1,0 +1,1351 @@
+{
+  "task_version": "E08-v1",
+  "experiment_id": "E08",
+  "status": "completed",
+  "code_sha": "b463e514cea1000a0869c423fe1cd3874c4eb78f",
+  "working_tree_dirty": false,
+  "config_relpath": "configs/scenarios/e08.yaml",
+  "config_sha256": "9be784013c9269797c669066f84d20a1dce16ed0e113c71b3a2f6452de18bf0d",
+  "e05_baseline_commit": "a1ea2ad42ac08f28508cb45a4d182e0de382d8fe",
+  "e07_baseline_commit": "3a1700db18bf29bc75e0db5ffe302ced8cbfb344",
+  "environment": {
+    "python_version": "3.13.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "numpy_version": "2.5.5",
+    "pyyaml_version": "6.0.4",
+    "pytest_version": "9.2.0"
+  },
+  "seeds": {
+    "start": 100,
+    "end": 599,
+    "count": 500
+  },
+  "bootstrap": {
+    "resamples": 10000,
+    "confidence_level": 0.95,
+    "seed": 202601
+  },
+  "sample_counts": {
+    "total_paired_units": 2000,
+    "valid_units": 2000,
+    "failed_units": 0,
+    "total_rollouts_executed": 6000,
+    "unique_delivery_changed_route_worlds": [
+      {
+        "route_id": "detour",
+        "seed": 152
+      },
+      {
+        "route_id": "detour",
+        "seed": 342
+      },
+      {
+        "route_id": "detour",
+        "seed": 461
+      }
+    ]
+  },
+  "verifications": {
+    "pre_selection_identity_all_three_arms": {
+      "matched": true,
+      "max_energy_diff_j": 0.0
+    },
+    "exogenous_world_aligned": {
+      "matched": true,
+      "max_abs_diff": 0.0
+    },
+    "uplink_late_zero_step0_obs_consumed": {
+      "all_zero": true
+    },
+    "downlink_late_shore_matches_timely": {
+      "all_matched": true,
+      "shore_vs_flown_mismatches_total": 1006
+    },
+    "late_arms_same_flown_outcome_and_energy": {
+      "all_exact": true,
+      "max_abs_diff": 0.0
+    }
+  },
+  "primary_deadline_id": "deadline_5",
+  "primary_route_id": "detour",
+  "deadlines": {
+    "deadline_5": {
+      "deadline_id": "deadline_5",
+      "label": "主场景 (一号机截止步 5)",
+      "uav0_deadline_step": 5,
+      "uav1_deadline_step": 2,
+      "routes": {
+        "detour": {
+          "route_id": "detour",
+          "label": "绕行并提前测量 (500 m)",
+          "sample_counts": {
+            "planned": 500,
+            "valid": 500,
+            "failed": 0
+          },
+          "arms": {
+            "both_timely": {
+              "mean_J_team": 198.6,
+              "headroom_to_200_bits": 1.4000000000000057,
+              "mean_J_target": 98.8,
+              "mean_J_other": 99.8,
+              "shore_P_count": 257,
+              "shore_Q_count": 243,
+              "flown_P_count": 257,
+              "flown_Q_count": 243,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 494,
+              "target_delivery_rate": 0.988,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.372857413132605,
+              "energy_mean_j": {
+                "team_propulsion_j": 334795.04944632266,
+                "team_sensor_j": 30.0,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.972,
+                "team_buoy_tx_j": 2.2000000000007276,
+                "team_total_energy_j": 334959.2214463227,
+                "team_active_energy_j": 181219.2448491485,
+                "team_waiting_energy_j": 153739.97659717416
+              }
+            },
+            "uplink_late": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 99.0,
+              "mean_J_other": 99.8,
+              "shore_P_count": 500,
+              "shore_Q_count": 0,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.166776063820638,
+              "energy_mean_j": {
+                "team_propulsion_j": 334808.4235894192,
+                "team_sensor_j": 30.0,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2000000000007276,
+                "team_total_energy_j": 334972.59958941926,
+                "team_active_energy_j": 181276.14432948746,
+                "team_waiting_energy_j": 153696.45525993174
+              }
+            },
+            "downlink_late": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 99.0,
+              "mean_J_other": 99.8,
+              "shore_P_count": 257,
+              "shore_Q_count": 243,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 243,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.166776063820638,
+              "energy_mean_j": {
+                "team_propulsion_j": 334808.4235894192,
+                "team_sensor_j": 30.0,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2000000000007276,
+                "team_total_energy_j": 334972.59958941926,
+                "team_active_energy_j": 181276.14432948746,
+                "team_waiting_energy_j": 153696.45525993174
+              }
+            }
+          },
+          "contrasts": {
+            "uplink_late_minus_both_timely": {
+              "late_arm": "uplink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.20608134931196556,
+                "std": 1.9205482461430743,
+                "min": -8.405697705523338,
+                "max": 6.794369879116502,
+                "ci_low": -0.3761866058326528,
+                "ci_high": -0.03535926782459872,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 243,
+              "shore_vs_flown_mismatch_count": 0,
+              "flown_changed_vs_timely_count": 243,
+              "flown_changed_vs_timely_rate": 0.486,
+              "delivery_changed_count": 3,
+              "win_tie_loss_team": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_target": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 2,
+                "pass_to_fail": 1,
+                "both_pass": 493,
+                "both_fail": 4
+              }
+            },
+            "downlink_late_minus_both_timely": {
+              "late_arm": "downlink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.20608134931196556,
+                "std": 1.9205482461430743,
+                "min": -8.405697705523338,
+                "max": 6.794369879116502,
+                "ci_low": -0.3761866058326528,
+                "ci_high": -0.03535926782459872,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 0,
+              "shore_vs_flown_mismatch_count": 243,
+              "flown_changed_vs_timely_count": 243,
+              "flown_changed_vs_timely_rate": 0.486,
+              "delivery_changed_count": 3,
+              "win_tie_loss_team": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_target": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 2,
+                "pass_to_fail": 1,
+                "both_pass": 493,
+                "both_fail": 4
+              }
+            }
+          },
+          "delivery_changed_cases": [
+            {
+              "case_id": "deadline_5_detour_seed0152",
+              "deadline_id": "deadline_5",
+              "route_id": "detour",
+              "seed": 152,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -1.8331187807653464,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 1.2148831599762673,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": 1.2148831599762673,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                }
+              }
+            },
+            {
+              "case_id": "deadline_5_detour_seed0342",
+              "deadline_id": "deadline_5",
+              "route_id": "detour",
+              "seed": 342,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -0.2731979262012203,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 3.4147363628166687,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": 3.4147363628166687,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                }
+              }
+            },
+            {
+              "case_id": "deadline_5_detour_seed0461",
+              "deadline_id": "deadline_5",
+              "route_id": "detour",
+              "seed": 461,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 2.298765093160398,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -1.4997894970272228,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": -1.4997894970272228,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                }
+              }
+            }
+          ]
+        },
+        "direct": {
+          "route_id": "direct",
+          "label": "直达并顺路测量 (300 m)",
+          "sample_counts": {
+            "planned": 500,
+            "valid": 500,
+            "failed": 0
+          },
+          "arms": {
+            "both_timely": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 99.0,
+              "mean_J_other": 99.8,
+              "shore_P_count": 240,
+              "shore_Q_count": 260,
+              "flown_P_count": 240,
+              "flown_Q_count": 260,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.351747562919433,
+              "energy_mean_j": {
+                "team_propulsion_j": 340053.2953570178,
+                "team_sensor_j": 30.06,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2060000000007274,
+                "team_total_energy_j": 340217.5373570178,
+                "team_active_energy_j": 142820.1836400745,
+                "team_waiting_energy_j": 197397.35371694324
+              }
+            },
+            "uplink_late": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 99.0,
+              "mean_J_other": 99.8,
+              "shore_P_count": 500,
+              "shore_Q_count": 0,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.166815457987044,
+              "energy_mean_j": {
+                "team_propulsion_j": 340061.4225369962,
+                "team_sensor_j": 30.06,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2060000000007274,
+                "team_total_energy_j": 340225.6645369962,
+                "team_active_energy_j": 142824.15394570184,
+                "team_waiting_energy_j": 197401.51059129435
+              }
+            },
+            "downlink_late": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 99.0,
+              "mean_J_other": 99.8,
+              "shore_P_count": 240,
+              "shore_Q_count": 260,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 260,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 499,
+              "target_collect_snr_mean_db": 10.166815457987044,
+              "energy_mean_j": {
+                "team_propulsion_j": 340061.4225369962,
+                "team_sensor_j": 30.06,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2060000000007274,
+                "team_total_energy_j": 340225.6645369962,
+                "team_active_energy_j": 142824.15394570184,
+                "team_waiting_energy_j": 197401.51059129435
+              }
+            }
+          },
+          "contrasts": {
+            "uplink_late_minus_both_timely": {
+              "late_arm": "uplink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.18493210493238837,
+                "std": 1.8807192881425359,
+                "min": -6.9430103781136125,
+                "max": 6.108151693119169,
+                "ci_low": -0.34589141915488103,
+                "ci_high": -0.01911686452342707,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 260,
+              "shore_vs_flown_mismatch_count": 0,
+              "flown_changed_vs_timely_count": 260,
+              "flown_changed_vs_timely_rate": 0.52,
+              "delivery_changed_count": 0,
+              "win_tie_loss_team": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_target": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 0,
+                "pass_to_fail": 0,
+                "both_pass": 495,
+                "both_fail": 5
+              }
+            },
+            "downlink_late_minus_both_timely": {
+              "late_arm": "downlink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.18493210493238837,
+                "std": 1.8807192881425359,
+                "min": -6.9430103781136125,
+                "max": 6.108151693119169,
+                "ci_low": -0.34589141915488103,
+                "ci_high": -0.01911686452342707,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 0,
+              "shore_vs_flown_mismatch_count": 260,
+              "flown_changed_vs_timely_count": 260,
+              "flown_changed_vs_timely_rate": 0.52,
+              "delivery_changed_count": 0,
+              "win_tie_loss_team": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_target": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 0,
+                "pass_to_fail": 0,
+                "both_pass": 495,
+                "both_fail": 5
+              }
+            }
+          },
+          "delivery_changed_cases": []
+        }
+      }
+    },
+    "deadline_7": {
+      "deadline_id": "deadline_7",
+      "label": "宽松对照 (一号机截止步 7)",
+      "uav0_deadline_step": 7,
+      "uav1_deadline_step": 2,
+      "routes": {
+        "detour": {
+          "route_id": "detour",
+          "label": "绕行并提前测量 (500 m)",
+          "sample_counts": {
+            "planned": 500,
+            "valid": 500,
+            "failed": 0
+          },
+          "arms": {
+            "both_timely": {
+              "mean_J_team": 198.8,
+              "headroom_to_200_bits": 1.1999999999999886,
+              "mean_J_target": 98.8,
+              "mean_J_other": 100.0,
+              "shore_P_count": 257,
+              "shore_Q_count": 243,
+              "flown_P_count": 257,
+              "flown_Q_count": 243,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 494,
+              "target_delivery_rate": 0.988,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.372857413132605,
+              "energy_mean_j": {
+                "team_propulsion_j": 334795.04944632266,
+                "team_sensor_j": 30.04,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.976,
+                "team_buoy_tx_j": 2.2040000000007276,
+                "team_total_energy_j": 334959.2694463227,
+                "team_active_energy_j": 181350.8836889603,
+                "team_waiting_energy_j": 153608.38575736235
+              }
+            },
+            "uplink_late": {
+              "mean_J_team": 199.0,
+              "headroom_to_200_bits": 1.0,
+              "mean_J_target": 99.0,
+              "mean_J_other": 100.0,
+              "shore_P_count": 500,
+              "shore_Q_count": 0,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.166776063820638,
+              "energy_mean_j": {
+                "team_propulsion_j": 334808.4235894192,
+                "team_sensor_j": 30.04,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.98,
+                "team_buoy_tx_j": 2.2040000000007276,
+                "team_total_energy_j": 334972.64758941927,
+                "team_active_energy_j": 181407.7831692993,
+                "team_waiting_energy_j": 153564.86442011993
+              }
+            },
+            "downlink_late": {
+              "mean_J_team": 199.0,
+              "headroom_to_200_bits": 1.0,
+              "mean_J_target": 99.0,
+              "mean_J_other": 100.0,
+              "shore_P_count": 257,
+              "shore_Q_count": 243,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 243,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.166776063820638,
+              "energy_mean_j": {
+                "team_propulsion_j": 334808.4235894192,
+                "team_sensor_j": 30.04,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.98,
+                "team_buoy_tx_j": 2.2040000000007276,
+                "team_total_energy_j": 334972.64758941927,
+                "team_active_energy_j": 181407.7831692993,
+                "team_waiting_energy_j": 153564.86442011993
+              }
+            }
+          },
+          "contrasts": {
+            "uplink_late_minus_both_timely": {
+              "late_arm": "uplink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.20608134931196556,
+                "std": 1.9205482461430743,
+                "min": -8.405697705523338,
+                "max": 6.794369879116502,
+                "ci_low": -0.3761866058326528,
+                "ci_high": -0.03535926782459872,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 243,
+              "shore_vs_flown_mismatch_count": 0,
+              "flown_changed_vs_timely_count": 243,
+              "flown_changed_vs_timely_rate": 0.486,
+              "delivery_changed_count": 3,
+              "win_tie_loss_team": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_target": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 2,
+                "pass_to_fail": 1,
+                "both_pass": 493,
+                "both_fail": 4
+              }
+            },
+            "downlink_late_minus_both_timely": {
+              "late_arm": "downlink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.2,
+                "std": 7.751139291784227,
+                "min": -100.0,
+                "max": 100.0,
+                "ci_low": -0.4,
+                "ci_high": 0.8,
+                "all_zero": false
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.20608134931196556,
+                "std": 1.9205482461430743,
+                "min": -8.405697705523338,
+                "max": 6.794369879116502,
+                "ci_low": -0.3761866058326528,
+                "ci_high": -0.03535926782459872,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 0,
+              "shore_vs_flown_mismatch_count": 243,
+              "flown_changed_vs_timely_count": 243,
+              "flown_changed_vs_timely_rate": 0.486,
+              "delivery_changed_count": 3,
+              "win_tie_loss_team": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_target": {
+                "late_wins": 2,
+                "ties": 497,
+                "late_losses": 1
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 2,
+                "pass_to_fail": 1,
+                "both_pass": 493,
+                "both_fail": 4
+              }
+            }
+          },
+          "delivery_changed_cases": [
+            {
+              "case_id": "deadline_7_detour_seed0152",
+              "deadline_id": "deadline_7",
+              "route_id": "detour",
+              "seed": 152,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -1.8331187807653464,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 1.2148831599762673,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": 1.2148831599762673,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                }
+              }
+            },
+            {
+              "case_id": "deadline_7_detour_seed0342",
+              "deadline_id": "deadline_7",
+              "route_id": "detour",
+              "seed": 342,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -0.2731979262012203,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 3.4147363628166687,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": 3.4147363628166687,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                }
+              }
+            },
+            {
+              "case_id": "deadline_7_detour_seed0461",
+              "deadline_id": "deadline_7",
+              "route_id": "detour",
+              "seed": 461,
+              "uav1_deadline_step": 2,
+              "step0_radar_sample_time_s": 10.0,
+              "step0_pilot_sample_time_s": 12.0,
+              "step0_pilot_uav_rx_time_s": 12.4,
+              "arms": {
+                "both_timely": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 16.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "Q",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": 2.298765093160398,
+                  "target_delivered_on_time": true,
+                  "target_delivery_step": 2,
+                  "target_delivery_complete_time_s": 47.0,
+                  "J_team": 200.0
+                },
+                "uplink_late": {
+                  "summary_shore_arrival_s": 17.0,
+                  "cmd_uav1_arrival_s": 16.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "P",
+                  "flown_label": "P",
+                  "exec_source": "shore_command",
+                  "target_collect_snr_db": -1.4997894970272228,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                },
+                "downlink_late": {
+                  "summary_shore_arrival_s": 16.0,
+                  "cmd_uav1_arrival_s": 17.0,
+                  "shared_radar_uav1_avail_s": 17.0,
+                  "shore_chosen_label": "Q",
+                  "flown_label": "P",
+                  "exec_source": "preloaded_fallback_P",
+                  "target_collect_snr_db": -1.4997894970272228,
+                  "target_delivered_on_time": false,
+                  "target_delivery_step": null,
+                  "target_delivery_complete_time_s": null,
+                  "J_team": 100.0
+                }
+              }
+            }
+          ]
+        },
+        "direct": {
+          "route_id": "direct",
+          "label": "直达并顺路测量 (300 m)",
+          "sample_counts": {
+            "planned": 500,
+            "valid": 500,
+            "failed": 0
+          },
+          "arms": {
+            "both_timely": {
+              "mean_J_team": 199.0,
+              "headroom_to_200_bits": 1.0,
+              "mean_J_target": 99.0,
+              "mean_J_other": 100.0,
+              "shore_P_count": 240,
+              "shore_Q_count": 260,
+              "flown_P_count": 240,
+              "flown_Q_count": 260,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.351747562919433,
+              "energy_mean_j": {
+                "team_propulsion_j": 340053.2953570178,
+                "team_sensor_j": 30.1,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.98,
+                "team_buoy_tx_j": 2.2100000000007274,
+                "team_total_energy_j": 340217.5853570178,
+                "team_active_energy_j": 142951.82247988635,
+                "team_waiting_energy_j": 197265.7628771314
+              }
+            },
+            "uplink_late": {
+              "mean_J_team": 199.0,
+              "headroom_to_200_bits": 1.0,
+              "mean_J_target": 99.0,
+              "mean_J_other": 100.0,
+              "shore_P_count": 500,
+              "shore_Q_count": 0,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 0,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.166815457987044,
+              "energy_mean_j": {
+                "team_propulsion_j": 340061.4225369962,
+                "team_sensor_j": 30.1,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.98,
+                "team_buoy_tx_j": 2.2100000000007274,
+                "team_total_energy_j": 340225.71253699623,
+                "team_active_energy_j": 142955.7927855137,
+                "team_waiting_energy_j": 197269.91975148252
+              }
+            },
+            "downlink_late": {
+              "mean_J_team": 199.0,
+              "headroom_to_200_bits": 1.0,
+              "mean_J_target": 99.0,
+              "mean_J_other": 100.0,
+              "shore_P_count": 240,
+              "shore_Q_count": 260,
+              "flown_P_count": 500,
+              "flown_Q_count": 0,
+              "shore_vs_flown_mismatch_count": 260,
+              "target_delivered_count": 495,
+              "target_delivery_rate": 0.99,
+              "other_delivered_count": 500,
+              "target_collect_snr_mean_db": 10.166815457987044,
+              "energy_mean_j": {
+                "team_propulsion_j": 340061.4225369962,
+                "team_sensor_j": 30.1,
+                "team_comm_device_j": 128.0,
+                "team_rf_j": 3.98,
+                "team_buoy_tx_j": 2.2100000000007274,
+                "team_total_energy_j": 340225.71253699623,
+                "team_active_energy_j": 142955.7927855137,
+                "team_waiting_energy_j": 197269.91975148252
+              }
+            }
+          },
+          "contrasts": {
+            "uplink_late_minus_both_timely": {
+              "late_arm": "uplink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.18493210493238837,
+                "std": 1.8807192881425359,
+                "min": -6.9430103781136125,
+                "max": 6.108151693119169,
+                "ci_low": -0.34589141915488103,
+                "ci_high": -0.01911686452342707,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 260,
+              "shore_vs_flown_mismatch_count": 0,
+              "flown_changed_vs_timely_count": 260,
+              "flown_changed_vs_timely_rate": 0.52,
+              "delivery_changed_count": 0,
+              "win_tie_loss_team": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_target": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 0,
+                "pass_to_fail": 0,
+                "both_pass": 495,
+                "both_fail": 5
+              }
+            },
+            "downlink_late_minus_both_timely": {
+              "late_arm": "downlink_late",
+              "reference_arm": "both_timely",
+              "delta_J_team": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_target": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_J_other": {
+                "n": 500,
+                "mean": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+                "all_zero": true
+              },
+              "delta_target_collect_snr_db": {
+                "n": 500,
+                "mean": -0.18493210493238837,
+                "std": 1.8807192881425359,
+                "min": -6.9430103781136125,
+                "max": 6.108151693119169,
+                "ci_low": -0.34589141915488103,
+                "ci_high": -0.01911686452342707,
+                "all_zero": false
+              },
+              "shore_reassignment_vs_timely_count": 0,
+              "shore_vs_flown_mismatch_count": 260,
+              "flown_changed_vs_timely_count": 260,
+              "flown_changed_vs_timely_rate": 0.52,
+              "delivery_changed_count": 0,
+              "win_tie_loss_team": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_target": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "win_tie_loss_other": {
+                "late_wins": 0,
+                "ties": 500,
+                "late_losses": 0
+              },
+              "threshold_crossings_0db": {
+                "fail_to_pass": 0,
+                "pass_to_fail": 0,
+                "both_pass": 495,
+                "both_fail": 5
+              }
+            }
+          },
+          "delivery_changed_cases": []
+        }
+      }
+    }
+  },
+  "rerun_consistency": {
+    "matched": true,
+    "rows_checked": 2000,
+    "fields_per_row_checked": 130,
+    "row_max_abs_diff": 0.0,
+    "summary_max_abs_diff": 0.0,
+    "row_mismatch_count": 0,
+    "summary_mismatch_count": 0,
+    "row_mismatches_sample": [],
+    "summary_mismatches_sample": []
+  },
+  "formal_offline_verification": {
+    "matched": true,
+    "expected_key_count": 2000,
+    "actual_e08_row_count": 2000,
+    "e08_keyset_complete": true,
+    "e08_missing_key_count": 0,
+    "e08_extra_key_count": 0,
+    "e08_duplicate_key_count": 0,
+    "both_timely_vs_e07_visible": {
+      "baseline_commit": "3a1700db18bf29bc75e0db5ffe302ced8cbfb344",
+      "matched": true,
+      "e07_missing_key_count": 0,
+      "rows_matched": 2000,
+      "columns_checked_per_row": 24,
+      "max_abs_diff": 0.0,
+      "mismatch_count": 0,
+      "mismatches_sample": []
+    },
+    "offline_three_arm_replay": {
+      "matched": true,
+      "float_tolerance_db": 1e-12,
+      "foreign_key_mismatch_count": 0,
+      "replay_mismatch_count": 0,
+      "score_max_abs_diff_db": 4.991562718714704e-13,
+      "mismatches_sample": []
+    }
+  }
+}
