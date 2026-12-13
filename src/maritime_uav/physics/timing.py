@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from maritime_uav.envs.errors import PhysicalStateError
+from maritime_uav.core.errors import PhysicalStateError
 
 
 def substep_durations(duration_s: float, max_dt_s: float) -> tuple[float, ...]:

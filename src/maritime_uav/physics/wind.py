@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from maritime_uav.envs.errors import PhysicalStateError
+from maritime_uav.core.errors import PhysicalStateError
 from maritime_uav.physics.constants import PSD_EIGENVALUE_TOLERANCE
 from maritime_uav.physics.random import clone_generator, named_generator
 
@@ -163,6 +163,34 @@ class WindField:
             self.mean_east_mps + float(self.latent_east[index]),
             self.mean_north_mps + float(self.latent_north[index]),
         )
+
+    def vector_at_xy(self, x_m: float, y_m: float) -> tuple[float, float]:
+        """Continuous-space wind interpolation (inverse-distance weighting on nearest points)."""
+
+        best_idx = 0
+        best_d2 = math.inf
+        weights: list[tuple[float, int]] = []
+        for idx, (px, py) in enumerate(self.points_xy):
+            d2 = (x_m - px) ** 2 + (y_m - py) ** 2
+            if d2 < 1e-12:
+                return self.vector(idx)
+            if d2 < best_d2:
+                best_d2 = d2
+                best_idx = idx
+            weights.append((d2, idx))
+        if len(weights) == 1:
+            return self.vector(best_idx)
+        weights.sort(key=lambda item: item[0])
+        top = weights[: min(4, len(weights))]
+        inv_sum = sum(1.0 / d2 for d2, _ in top)
+        east = 0.0
+        north = 0.0
+        for d2, idx in top:
+            w = (1.0 / d2) / inv_sum
+            ve, vn = self.vector(idx)
+            east += w * ve
+            north += w * vn
+        return (east, north)
 
     def interpolated(self, start: int, end: int, alpha: float) -> tuple[float, float]:
         left = self.vector(start)

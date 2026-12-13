@@ -12,7 +12,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from maritime_uav.envs.errors import PhysicalStateError
+from maritime_uav.core.errors import PhysicalStateError
 
 RESULT_SUCCESS = "success"
 RESULT_SLOT = "slot_insufficient"

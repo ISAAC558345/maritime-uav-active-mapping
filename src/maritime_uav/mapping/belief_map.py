@@ -1,49 +1,44 @@
-"""Shared wind, buoy, and link posterior.
+"""Shared shore probabilistic map: GP-Kalman wind/links and EKF buoy positions.
 
-The filter sees the public prior and real observations. It does not read the
-live wind, buoy latent, residual, or simulator generator. One posterior is
-shared by both vehicles. ``time_s`` is the posterior clock. A record's
-``observed_at_time_s`` changes only when that record is measured directly.
+All filtering operates strictly on the public prior and arrived observations.
+Hidden wind, true buoy positions, true link residuals, and simulator seeds are
+never accessed. Online tree-search world sampling has been removed.
 """
 
 from __future__ import annotations
 
 import math
-import random
+from collections.abc import Sequence
 from dataclasses import replace
 
 import numpy as np
 
+from maritime_uav.core.errors import PhysicalStateError
 from maritime_uav.core.types import (
     SHORE_BASE_ID,
     BeliefState,
     BuoyBelief,
-    BuoyState,
     GridCoord,
     LayerEstimate,
     LinkBelief,
     LinkEndpoint,
     LinkFieldBelief,
-    LinkTruth,
     MapLayerKind,
     Observation,
     ObservationBatch,
     ObservationSource,
-    SimulatedState,
-    TaskResourceState,
+    ObservationStatus,
+    Point2D,
     WindCellBelief,
-    WindCellTruth,
     format_buoy_subject,
     format_cell_subject,
 )
-from maritime_uav.envs.errors import PhysicalStateError
 from maritime_uav.mapping.errors import DegenerateObservation, MapUpdateError
 from maritime_uav.mapping.filters import buoy_prediction, ekf_update, ou_predict, update_component
 from maritime_uav.mapping.prior import BuoyPrior, MapPrior
 from maritime_uav.physics.buoys import compress_offset
-from maritime_uav.physics.coordinates import cell_of_xy
 from maritime_uav.physics.links import LinkEnd, propagation
-from maritime_uav.physics.wind import covariance_factor, covariance_matrix
+from maritime_uav.physics.wind import covariance_matrix
 
 _LAYER_ORDER = {
     MapLayerKind.WIND: 0,
@@ -58,30 +53,25 @@ def reported_buoy_xy(
     latent: tuple[float, float],
     radius_m: float,
 ) -> tuple[float, float]:
-    """Map position of one buoy: the known anchor plus the compressed latent."""
+    """Map position of one buoy: known anchor plus compressed latent offset."""
 
     offset = compress_offset(latent, radius_m)
     return (anchor_x_m + offset[0], anchor_y_m + offset[1])
 
 
 def _exact_float(value: float | None) -> str:
-    """Round-trip text for one float. ``None`` stays distinct from ``0``."""
-
     if value is None:
         return "none"
     return repr(float(value))
 
 
 def observation_fingerprint(observation: Observation) -> str:
-    """Lossless identity of one event's contents, separate from its id.
-
-    Floats use ``repr`` so two values that a short format would collapse stay
-    different. ``received_time_s`` is part of the identity even though fusion
-    still uses ``time_s``.
-    """
+    """Lossless fingerprint for duplicate vs conflict detection."""
 
     cell = observation.observer_cell
     cell_text = "" if cell is None else f"{cell.row}:{cell.col}"
+    xy = observation.observer_xy
+    xy_text = "" if xy is None else f"{_exact_float(xy.x_m)},{_exact_float(xy.y_m)}"
     value_text = ",".join(_exact_float(item) for item in observation.value)
     return "|".join(
         (
@@ -90,11 +80,13 @@ def observation_fingerprint(observation: Observation) -> str:
             _exact_float(observation.time_s),
             _exact_float(observation.received_time_s),
             observation.source.value,
+            observation.status.value,
             observation.observer_id,
             observation.subject_id,
             observation.layer.value,
             value_text,
             cell_text,
+            xy_text,
             observation.link_direction or "",
             observation.transmitter_kind or "",
             observation.transmitter_id or "",
@@ -105,7 +97,7 @@ def observation_fingerprint(observation: Observation) -> str:
 
 
 class SpatiotemporalBeliefMap:
-    """GP-Kalman wind and links, and one EKF for each buoy identity."""
+    """GP-Kalman wind and link residuals plus per-buoy EKF displacement posterior."""
 
     def __init__(self, prior: MapPrior) -> None:
         self.prior = prior
@@ -118,11 +110,10 @@ class SpatiotemporalBeliefMap:
         }
 
     def initial_belief(self) -> BeliefState:
-        """Stationary public prior at step 0 and time 0. No hidden draw is used."""
+        """Stationary public prior at time 0. Uses configuration only."""
 
         count = len(self.prior.cells)
-        wind_scale = self.prior.wind_sigma_mps ** 2
-        wind_covariance = wind_scale * self._wind_correlation
+        wind_covariance = (self.prior.wind_sigma_mps ** 2) * self._wind_correlation
         none_steps = tuple(None for _ in range(count))
         none_times = tuple(None for _ in range(count))
         prior_sources = tuple(ObservationSource.PRIOR for _ in range(count))
@@ -172,25 +163,8 @@ class SpatiotemporalBeliefMap:
             notes=(),
         )
 
-    def predict(self, belief: BeliefState, *, to_step: int) -> BeliefState:
-        if type(to_step) is not int:
-            raise MapUpdateError("to_step must be an int")
-        if to_step < 0:
-            raise MapUpdateError("to_step must be non-negative")
-        if belief.time_s is None:
-            raise MapUpdateError("belief has no posterior time")
-        if to_step < belief.step:
-            raise MapUpdateError("posterior step cannot move backwards")
-        target = to_step * self.prior.decision_period_s
-        if target + 1e-9 < float(belief.time_s):
-            raise MapUpdateError("posterior time cannot move backwards")
-        aged = self.predict_time(belief, target)
-        if to_step == belief.step:
-            return aged
-        return replace(aged, step=to_step)
-
     def predict_time(self, belief: BeliefState, time_s: float) -> BeliefState:
-        """Age every layer to ``time_s`` without changing direct observation times."""
+        """Age every layer to ``time_s`` without erasing direct observation times."""
 
         self._require_clock(belief)
         if not math.isfinite(time_s):
@@ -276,130 +250,161 @@ class SpatiotemporalBeliefMap:
             notes=belief.fusion_notes,
         )
 
-    def update(self, belief: BeliefState, observations: ObservationBatch) -> BeliefState:
-        """Predict to each sample time, fuse once, and stop at the last sample."""
-
-        return self._consume(belief, observations, next_step=None, next_time_s=None)
-
-    def assimilate(
+    def update(
         self,
         belief: BeliefState,
         observations: ObservationBatch,
         *,
-        next_step: int,
-        next_time_s: float,
+        allow_out_of_order_replay: bool = False,
+        all_history_observations: Sequence[Observation] | None = None,
     ) -> BeliefState:
-        """Fuse the batch, then age the posterior to the next decision time."""
+        """Fuse valid measurements at their sample times.
 
-        if type(next_step) is not int:
-            raise MapUpdateError("next_step must be an int")
-        if next_step < 0:
-            raise MapUpdateError("next_step must be non-negative")
-        if isinstance(next_time_s, bool) or not isinstance(next_time_s, (int, float)):
-            raise MapUpdateError("next_time_s must be finite")
-        target = float(next_time_s)
-        if not math.isfinite(target):
-            raise MapUpdateError("next_time_s must be finite")
-        expected = next_step * self.prior.decision_period_s
-        if abs(target - expected) > 1e-9:
-            raise MapUpdateError("next_time_s must match the decision clock")
-        return self._consume(
-            belief, observations, next_step=next_step, next_time_s=next_time_s
+        If a late summary arrives whose sample time is earlier than ``belief.time_s``
+        and ``allow_out_of_order_replay=True`` with ``all_history_observations``,
+        the posterior is deterministically re-assimilated from the initial prior in
+        chronological sample-time order up to ``max(belief.time_s, max_sample_time)``.
+        Non-valid observations (``CONFIRMED_NO_PILOT`` or ``UNAVAILABLE_OR_UNCONFIRMED``)
+        are never fabricated as 0 dB and are skipped for numeric filter updates.
+        """
+
+        self._require_clock(belief)
+        valid_obs = tuple(
+            obs
+            for obs in observations.observations
+            if obs.status is ObservationStatus.VALID_READING and len(obs.value) > 0
         )
+        if not valid_obs:
+            return belief
 
-    def sample(
+        target_clock = float(belief.time_s or 0.0)
+        min_sample = min(float(obs.time_s) for obs in valid_obs if obs.time_s is not None)
+        if min_sample + 1e-9 < target_clock:
+            if not allow_out_of_order_replay or all_history_observations is None:
+                raise MapUpdateError("late_observation_before_posterior_clock")
+            replay_valid = tuple(
+                obs
+                for obs in all_history_observations
+                if obs.status is ObservationStatus.VALID_READING and len(obs.value) > 0
+            )
+            fresh = self._consume(self.initial_belief(), ObservationBatch(replay_valid))
+            end_time = max(target_clock, float(fresh.time_s or 0.0))
+            return replace(self.predict_time(fresh, end_time), step=belief.step)
+
+        return self._consume(belief, ObservationBatch(valid_obs))
+
+    def predict_buoy_aim_xyz(
         self,
         belief: BeliefState,
-        resources: TaskResourceState,
         *,
-        branch_id: str,
-        rng: random.Random,
-    ) -> SimulatedState:
-        """Draw one hypothesized world. ``rng`` is the caller's generator."""
+        buoy_id: str,
+        target_time_s: float,
+    ) -> tuple[float, float, float]:
+        """Predict buoy 3D antenna coordinates from the public posterior for boresight alignment."""
 
-        if not isinstance(rng, random.Random):
-            raise MapUpdateError("sample requires random.Random")
-        if not isinstance(resources, TaskResourceState):
-            raise TypeError("resources must be a TaskResourceState")
-        if resources.step != belief.step:
-            raise MapUpdateError("resources step does not match the belief")
-        east_mean, north_mean, east_covariance, north_covariance, _steps, _times, _sources = (
-            self._wind_arrays(belief)
+        aged = self.predict_time(belief, target_time_s)
+        spec = next((item for item in self.prior.buoys if item.buoy_id == buoy_id), None)
+        rec = next((item for item in aged.buoys if item.buoy_id == buoy_id), None)
+        if spec is None or rec is None:
+            raise MapUpdateError(f"unknown_buoy:{buoy_id}")
+        bx, by = reported_buoy_xy(
+            spec.anchor_x_m,
+            spec.anchor_y_m,
+            (float(rec.position.mean[0]), float(rec.position.mean[1])),
+            spec.radius_m,
         )
-        east = _draw_gaussian(east_mean, east_covariance, rng)
-        north = _draw_gaussian(north_mean, north_covariance, rng)
-        wind = tuple(
-            WindCellTruth(cell, float(east[index]), float(north[index]))
-            for index, cell in enumerate(self.prior.cells)
-        )
-        buoys = []
-        latents: list[tuple[str, float, float]] = []
-        for record, spec in zip(belief.buoys, self.prior.buoys, strict=True):
-            mean, covariance = _estimate_arrays(record.position, 2)
-            latent = _draw_gaussian(mean, covariance, rng)
-            latents.append((spec.buoy_id, float(latent[0]), float(latent[1])))
-            offset = compress_offset((float(latent[0]), float(latent[1])), spec.radius_m)
-            true_x = spec.anchor_x_m + offset[0]
-            true_y = spec.anchor_y_m + offset[1]
-            true_cell = cell_of_xy(
-                true_x,
-                true_y,
-                origin_x_m=self.prior.origin_x_m,
-                origin_y_m=self.prior.origin_y_m,
-                cell_size_m=self.prior.cell_size_m,
-                grid_rows=self.prior.grid_rows,
-                grid_cols=self.prior.grid_cols,
-            )
-            buoys.append(
-                BuoyState(
-                    buoy_id=spec.buoy_id,
-                    anchor=spec.anchor,
-                    true_offset_east_m=offset[0],
-                    true_offset_north_m=offset[1],
-                    true_cell=spec.anchor if true_cell is None else true_cell,
-                )
-            )
-        links = []
-        residuals: list[tuple[str, str, tuple[float, ...]]] = []
-        for record in belief.link_fields:
-            mean = np.array(record.mean_db, dtype=float)
-            covariance = _square(record.covariance, len(record.cells))
-            draw = _draw_gaussian(mean, covariance, rng)
-            residuals.append(
-                (record.direction, record.remote_id, tuple(float(item) for item in draw))
-            )
-            for index, cell in enumerate(record.cells):
-                links.append(
-                    LinkTruth(
-                        endpoint=LinkEndpoint(record.remote_id, f"cell:{cell.row}:{cell.col}"),
-                        quality=float(draw[index]),
-                    )
-                )
-        return SimulatedState(
-            branch_id=branch_id,
-            step=belief.step,
-            uavs=resources.uavs,
-            buoys=tuple(buoys),
-            wind=wind,
-            links=tuple(links),
-            packets=resources.packets,
-            routes=resources.routes,
-            visit_counts=resources.visit_counts,
-            terminated=False,
-            failure=None,
-            time_s=0.0 if belief.time_s is None else float(belief.time_s),
-            buoy_latents=tuple(latents),
-            residual_fields=tuple(residuals),
-        )
+        return (bx, by, spec.antenna_height_m)
 
-    def _consume(
+    def predict_link_snr_db(
         self,
         belief: BeliefState,
-        observations: ObservationBatch,
         *,
-        next_step: int | None,
-        next_time_s: float | None,
-    ) -> BeliefState:
+        buoy_id: str,
+        point_xy: Point2D,
+        predict_time_s: float,
+    ) -> tuple[float, float]:
+        """Predict buoy-to-UAV SNR mean and residual variance (dB, dB^2) per Eq. (1).
+
+        ``S_hat(i, x, tau | t) = S_0(i, x, tau) + mu(i, x, tau | t)``.
+        """
+
+        aged = self.predict_time(belief, predict_time_s)
+        field_index = next(
+            (
+                idx
+                for idx, item in enumerate(aged.link_fields)
+                if item.direction == "buoy_to_uav" and item.remote_id == buoy_id
+            ),
+            None,
+        )
+        if field_index is None:
+            raise MapUpdateError(f"unknown_link_field:buoy_to_uav:{buoy_id}")
+        record = aged.link_fields[field_index]
+        cell = self.prior.cell_for_point(point_xy)
+        cell_index = self.prior.cell_index(cell)
+        baseline = self._baseline_at_point(aged, field_index, point_xy, cell)
+        mean_res = float(record.mean_db[cell_index])
+        width = len(record.cells)
+        var_res = float(record.covariance[cell_index * width + cell_index])
+        return (baseline + mean_res, max(0.0, var_res))
+
+    def predict_shore_snr_db(
+        self,
+        belief: BeliefState,
+        *,
+        point_xy: Point2D,
+        predict_time_s: float,
+    ) -> tuple[float, float]:
+        """Predict UAV-to-shore SNR mean and residual variance at ``point_xy``."""
+
+        aged = self.predict_time(belief, predict_time_s)
+        field_index = next(
+            (
+                idx
+                for idx, item in enumerate(aged.link_fields)
+                if item.direction == "uav_to_shore" and item.remote_id == SHORE_BASE_ID
+            ),
+            None,
+        )
+        if field_index is None:
+            raise MapUpdateError("unknown_link_field:uav_to_shore")
+        record = aged.link_fields[field_index]
+        cell = self.prior.cell_for_point(point_xy)
+        cell_index = self.prior.cell_index(cell)
+        baseline = self._baseline_at_point(aged, field_index, point_xy, cell)
+        mean_res = float(record.mean_db[cell_index])
+        width = len(record.cells)
+        var_res = float(record.covariance[cell_index * width + cell_index])
+        return (baseline + mean_res, max(0.0, var_res))
+
+    def link_residual_stats(
+        self,
+        belief: BeliefState,
+        *,
+        buoy_id: str,
+        point_xy: Point2D,
+    ) -> tuple[float, float, float | None]:
+        """Return ``(mean_db, variance_db2, observed_at_time_s)`` for one buoy and service point."""
+
+        record = next(
+            (
+                item
+                for item in belief.link_fields
+                if item.direction == "buoy_to_uav" and item.remote_id == buoy_id
+            ),
+            None,
+        )
+        if record is None:
+            raise MapUpdateError(f"unknown_link_field:buoy_to_uav:{buoy_id}")
+        idx = self.prior.cell_index_for_point(point_xy)
+        width = len(record.cells)
+        return (
+            float(record.mean_db[idx]),
+            max(0.0, float(record.covariance[idx * width + idx])),
+            record.observed_at_time_s[idx],
+        )
+
+    def _consume(self, belief: BeliefState, observations: ObservationBatch) -> BeliefState:
         self._require_clock(belief)
         ordered = tuple(
             sorted(
@@ -435,27 +440,12 @@ class SpatiotemporalBeliefMap:
             if observation.time_s > state.time_s + 1e-12:
                 state = self.predict_time(state, observation.time_s)
             state = self._fuse(state, observation)
-        if next_time_s is None:
-            return state
-        assert state.time_s is not None
-        if next_time_s + 1e-9 < state.time_s:
-            raise MapUpdateError("decision time is earlier than the posterior")
-        aged = self.predict_time(state, next_time_s)
-        return replace(aged, step=next_step)
+        return state
 
     def _fuse(self, belief: BeliefState, observation: Observation) -> BeliefState:
         token = observation_fingerprint(observation)
         seen = belief.seen_observation_ids
         fingerprints = belief.observation_fingerprints
-        try:
-            index = seen.index(observation.observation_id)
-        except ValueError:
-            index = -1
-        if index >= 0:
-            recorded = fingerprints[index] if index < len(fingerprints) else ""
-            if recorded == token:
-                return belief
-            raise MapUpdateError(f"observation_conflict:{observation.observation_id}")
         if observation.layer is MapLayerKind.WIND:
             updated = self._fuse_wind(belief, observation)
         elif observation.layer is MapLayerKind.BUOY_POSITION:
@@ -479,9 +469,14 @@ class SpatiotemporalBeliefMap:
         )
 
     def _fuse_wind(self, belief: BeliefState, observation: Observation) -> BeliefState:
-        cell = _parse_cell(observation.subject_id)
-        if len(observation.value) != 2 or observation.subject_id != format_cell_subject(cell):
+        if len(observation.value) != 2:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
+        if observation.observer_xy is not None:
+            cell = self.prior.cell_for_point(observation.observer_xy)
+        else:
+            cell = _parse_cell(observation.subject_id)
+            if observation.subject_id != format_cell_subject(cell):
+                raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
         index = self.prior.cell_index(cell)
         variance = self.prior.wind_noise_mps ** 2
         east_mean, north_mean, east_covariance, north_covariance, steps, times, sources = (
@@ -525,19 +520,24 @@ class SpatiotemporalBeliefMap:
         )
 
     def _fuse_buoy(self, belief: BeliefState, observation: Observation) -> BeliefState:
-        if len(observation.value) != 2 or observation.observer_cell is None:
+        if len(observation.value) != 2:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
         buoy_id = observation.subject_id.removeprefix("buoy:")
         if observation.subject_id != format_buoy_subject(buoy_id):
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
         try:
-            position = next(index for index, item in enumerate(belief.buoys) if item.buoy_id == buoy_id)
+            position = next(idx for idx, item in enumerate(belief.buoys) if item.buoy_id == buoy_id)
         except StopIteration as exc:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}") from exc
         spec = self.prior.buoys[position]
         record = belief.buoys[position]
         mean, covariance = _estimate_arrays(record.position, 2)
-        uav_xyz = self.prior.uav_xyz(observation.observer_cell)
+        if observation.observer_xy is not None:
+            uav_xyz = (observation.observer_xy.x_m, observation.observer_xy.y_m, self.prior.altitude_m)
+        elif observation.observer_cell is not None:
+            uav_xyz = self.prior.uav_xyz(observation.observer_cell)
+        else:
+            raise MapUpdateError(f"missing_observer_position:{observation.observation_id}")
         try:
             predicted, jacobian = buoy_prediction(mean, spec, uav_xyz)
         except MapUpdateError as exc:
@@ -567,7 +567,7 @@ class SpatiotemporalBeliefMap:
         return self._repack_buoys(belief, buoys)
 
     def _fuse_link(self, belief: BeliefState, observation: Observation) -> BeliefState:
-        if len(observation.value) != 1 or observation.observer_cell is None:
+        if len(observation.value) != 1:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
         direction = observation.link_direction
         if direction == "buoy_to_uav":
@@ -580,17 +580,26 @@ class SpatiotemporalBeliefMap:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}")
         try:
             field_index = next(
-                index
-                for index, item in enumerate(belief.link_fields)
+                idx
+                for idx, item in enumerate(belief.link_fields)
                 if item.direction == direction and item.remote_id == remote
             )
         except StopIteration as exc:
             raise MapUpdateError(f"unknown_subject:{observation.observation_id}") from exc
         record = belief.link_fields[field_index]
-        cell_index = record.cells.index(observation.observer_cell)
+        if observation.observer_xy is not None:
+            obs_point = observation.observer_xy
+            obs_cell = self.prior.cell_for_point(obs_point)
+        elif observation.observer_cell is not None:
+            obs_cell = observation.observer_cell
+            cx, cy, _ = self.prior.uav_xyz(obs_cell)
+            obs_point = Point2D(cx, cy)
+        else:
+            raise MapUpdateError(f"missing_observer_position:{observation.observation_id}")
+        cell_index = self.prior.cell_index(obs_cell)
         mean = np.array(record.mean_db, dtype=float)
         covariance = _square(record.covariance, len(record.cells))
-        baseline = self._baseline(belief, field_index, cell_index)
+        baseline = self._baseline_at_point(belief, field_index, obs_point, obs_cell)
         mean, covariance = update_component(
             mean,
             covariance,
@@ -617,11 +626,15 @@ class SpatiotemporalBeliefMap:
         fields = belief.link_fields[:field_index] + (updated,) + belief.link_fields[field_index + 1 :]
         return self._repack_fields(belief, fields)
 
-    def _baseline(self, belief: BeliefState, field_index: int, cell_index: int) -> float:
+    def _baseline_at_point(
+        self,
+        belief: BeliefState,
+        field_index: int,
+        point: Point2D,
+        cell: GridCoord,
+    ) -> float:
         link = self.prior.links[field_index]
-        record = belief.link_fields[field_index]
-        cell = record.cells[cell_index]
-        uav_xyz = self.prior.uav_xyz(cell)
+        uav_xyz = (point.x_m, point.y_m, self.prior.altitude_m)
         try:
             if link.direction == "buoy_to_uav":
                 spec = next(item for item in self.prior.buoys if item.buoy_id == link.remote_id)
@@ -672,17 +685,7 @@ class SpatiotemporalBeliefMap:
             raise MapUpdateError(f"link geometry is not usable:{link.direction}:{link.remote_id}") from exc
         return diagnostic.snr_db
 
-    def _wind_arrays(
-        self, belief: BeliefState
-    ) -> tuple[
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        tuple[int | None, ...],
-        tuple[float | None, ...],
-        tuple[ObservationSource, ...],
-    ]:
+    def _wind_arrays(self, belief: BeliefState):
         count = len(self.prior.cells)
         if len(belief.wind) != count:
             raise MapUpdateError("wind posterior does not match the prior grid")
@@ -717,19 +720,19 @@ class SpatiotemporalBeliefMap:
             WindCellBelief(
                 cell=cell,
                 estimate=LayerEstimate(
-                    mean=(float(east_mean[index]), float(north_mean[index])),
+                    mean=(float(east_mean[idx]), float(north_mean[idx])),
                     covariance=(
-                        float(east_covariance[index, index]),
+                        float(east_covariance[idx, idx]),
                         0.0,
                         0.0,
-                        float(north_covariance[index, index]),
+                        float(north_covariance[idx, idx]),
                     ),
-                    observed_at_step=observed_step[index],
-                    observed_at_time_s=observed_time[index],
-                    source=wind_source[index],
+                    observed_at_step=observed_step[idx],
+                    observed_at_time_s=observed_time[idx],
+                    source=wind_source[idx],
                 ),
             )
-            for index, cell in enumerate(self.prior.cells)
+            for idx, cell in enumerate(self.prior.cells)
         )
         return BeliefState(
             step=step,
@@ -791,7 +794,40 @@ class SpatiotemporalBeliefMap:
 
     def _require_clock(self, belief: BeliefState) -> None:
         if belief.time_s is None or len(belief.link_fields) != len(self.prior.links):
-            raise MapUpdateError("belief was not initialised from this prior")
+            raise MapUpdateError("belief was not initialized from this prior")
+
+
+def align_buoy_from_public_radars(
+    prior: MapPrior,
+    buoy_id: str,
+    radars: Sequence[Observation],
+    *,
+    target_time_s: float,
+) -> tuple[tuple[float, float, float], tuple[str, ...]]:
+    """Fuse only on-board available public radar observations to compute beam aim XYZ."""
+
+    mapper = SpatiotemporalBeliefMap(prior)
+    belief = mapper.initial_belief()
+    target_subject = format_buoy_subject(buoy_id)
+    matching = tuple(
+        sorted(
+            (
+                obs
+                for obs in radars
+                if obs.layer is MapLayerKind.BUOY_POSITION
+                and obs.source is ObservationSource.RADAR
+                and obs.status is ObservationStatus.VALID_READING
+                and obs.subject_id == target_subject
+                and obs.time_s is not None
+                and obs.time_s <= target_time_s + 1e-12
+            ),
+            key=lambda item: (float(item.time_s or 0.0), item.observation_id),
+        )
+    )
+    if matching:
+        belief = mapper.update(belief, ObservationBatch(matching))
+    aim_xyz = mapper.predict_buoy_aim_xyz(belief, buoy_id=buoy_id, target_time_s=target_time_s)
+    return aim_xyz, tuple(obs.observation_id for obs in matching)
 
 
 def _parse_cell(subject: str) -> GridCoord:
@@ -805,9 +841,7 @@ def _parse_cell(subject: str) -> GridCoord:
 
 
 def _estimate_arrays(estimate: LayerEstimate, width: int) -> tuple[np.ndarray, np.ndarray]:
-    mean = np.array(estimate.mean, dtype=float)
-    covariance = _square(estimate.covariance, width)
-    return mean, covariance
+    return np.array(estimate.mean, dtype=float), _square(estimate.covariance, width)
 
 
 def _square(values: tuple[float, ...], width: int) -> np.ndarray:
@@ -819,12 +853,6 @@ def _square(values: tuple[float, ...], width: int) -> np.ndarray:
 
 def _flat(matrix: np.ndarray) -> tuple[float, ...]:
     return tuple(float(item) for item in np.asarray(matrix, dtype=float).reshape(-1))
-
-
-def _draw_gaussian(mean: np.ndarray, covariance: np.ndarray, rng: random.Random) -> np.ndarray:
-    factor = covariance_factor(0.5 * (covariance + covariance.T))
-    shock = np.array([rng.gauss(0.0, 1.0) for _ in range(mean.size)], dtype=float)
-    return np.asarray(mean, dtype=float) + factor @ shock
 
 
 def _buoy_record(
@@ -875,16 +903,16 @@ def _link_marginals(fields: tuple[LinkFieldBelief, ...]) -> tuple[LinkBelief, ..
     for field in fields:
         width = len(field.cells)
         matrix = np.array(field.covariance, dtype=float).reshape((width, width))
-        for index, cell in enumerate(field.cells):
+        for idx, cell in enumerate(field.cells):
             records.append(
                 LinkBelief(
                     endpoint=LinkEndpoint(field.remote_id, f"cell:{cell.row}:{cell.col}"),
                     estimate=LayerEstimate(
-                        mean=(float(field.mean_db[index]),),
-                        covariance=(float(matrix[index, index]),),
-                        observed_at_step=field.observed_at_step[index],
-                        observed_at_time_s=field.observed_at_time_s[index],
-                        source=field.source[index],
+                        mean=(float(field.mean_db[idx]),),
+                        covariance=(float(matrix[idx, idx]),),
+                        observed_at_step=field.observed_at_step[idx],
+                        observed_at_time_s=field.observed_at_time_s[idx],
+                        source=field.source[idx],
                     ),
                     direction=field.direction,
                     cell=cell,

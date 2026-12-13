@@ -36,6 +36,18 @@ def named_generator(seed: int, name: str) -> np.random.Generator:
     return np.random.default_rng(sequence)
 
 
+def stable_key_generator(seed: int, *parts: object) -> np.random.Generator:
+    """Return a deterministic generator keyed by ``(seed, *parts)``.
+
+    Used for counterfactual branch pairing so that differing branch action
+    orders never shift or contaminate random draws across paired worlds,
+    entities, or events.
+    """
+
+    key = "|".join(str(part) for part in parts)
+    return named_generator(seed, f"stable:{key}")
+
+
 def clone_generator(generator: np.random.Generator) -> np.random.Generator:
     """Copy a generator without drawing from it."""
 

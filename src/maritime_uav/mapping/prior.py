@@ -1,7 +1,9 @@
-"""Public parameters that initialise the shared map.
+"""Public parameters that initialize the shore probabilistic map.
 
-The prior uses scenario configuration only. It does not read a seed, a latent
-draw, a residual value, or any other hidden simulator state.
+The map storage grid (``cell_size_m``, ``grid_rows``, ``grid_cols``) is
+decoupled from continuous UAV flight paths: changing the storage grid cell size
+changes only how posterior estimates are binned and correlated, never the
+physical length or duration of any flight leg.
 """
 
 from __future__ import annotations
@@ -9,10 +11,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from maritime_uav.core.types import SHORE_BASE_ID, GridCoord
-from maritime_uav.envs.mission_scenario import MissionScenario
+from maritime_uav.core.types import SHORE_BASE_ID, GridCoord, Point2D
+from maritime_uav.mapping.errors import MapUpdateError
 from maritime_uav.physics.coordinates import cell_center_m, cell_of_xy
 from maritime_uav.physics.links import LinkClassParameters
+from maritime_uav.physics.world import BuoySpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +34,7 @@ class BuoyPrior:
 
 @dataclass(frozen=True, slots=True)
 class LinkPrior:
-    """One public residual field: a direction, a remote object, and its radio class."""
+    """One public residual field: direction, remote object, and radio parameters."""
 
     direction: str
     remote_id: str
@@ -40,7 +43,7 @@ class LinkPrior:
 
 @dataclass(frozen=True, slots=True)
 class MapPrior:
-    """Everything the filter may know before the first observation."""
+    """Public map prior constructed purely from configuration (never hidden state)."""
 
     cells: tuple[GridCoord, ...]
     points_xy: tuple[tuple[float, float], ...]
@@ -64,7 +67,6 @@ class MapPrior:
     link_max_distance_m: float
     links: tuple[LinkPrior, ...]
     shore_xyz: tuple[float, float, float]
-    decision_period_s: float
 
     def cell_index(self, cell: GridCoord) -> int:
         try:
@@ -81,87 +83,132 @@ class MapPrior:
             altitude_m=self.altitude_m,
         )
 
+    def cell_for_point(self, point: Point2D) -> GridCoord:
+        """Map any continuous coordinate to its containing or nearest storage cell."""
+
+        exact = cell_of_xy(
+            point.x_m,
+            point.y_m,
+            origin_x_m=self.origin_x_m,
+            origin_y_m=self.origin_y_m,
+            cell_size_m=self.cell_size_m,
+            grid_rows=self.grid_rows,
+            grid_cols=self.grid_cols,
+        )
+        if exact is not None:
+            return exact
+        col = min(
+            max(0, math.floor((point.x_m - self.origin_x_m) / self.cell_size_m)),
+            self.grid_cols - 1,
+        )
+        row = min(
+            max(0, math.floor((self.origin_y_m - point.y_m) / self.cell_size_m)),
+            self.grid_rows - 1,
+        )
+        return GridCoord(int(row), int(col))
+
+    def cell_index_for_point(self, point: Point2D) -> int:
+        return self.cell_index(self.cell_for_point(point))
+
     @classmethod
-    def from_mission(cls, scenario: MissionScenario) -> MapPrior:
-        physical = scenario.physical
+    def from_geometry(
+        cls,
+        *,
+        origin_x_m: float,
+        origin_y_m: float,
+        domain_width_m: float,
+        domain_height_m: float,
+        map_cell_size_m: float,
+        altitude_m: float,
+        shore_xy: Point2D,
+        shore_antenna_height_m: float,
+        buoy_antenna_height_m: float,
+        wind_mean_east_mps: float,
+        wind_mean_north_mps: float,
+        wind_sigma_mps: float,
+        wind_length_m: float,
+        wind_tau_s: float,
+        wind_noise_mps: float,
+        buoy_specs: tuple[BuoySpec, ...],
+        radar_range_noise_m: float,
+        radar_azimuth_noise_rad: float,
+        pilot_noise_db: float,
+        buoy_link: LinkClassParameters,
+        shore_link: LinkClassParameters,
+        link_min_distance_m: float,
+        link_max_distance_m: float,
+    ) -> MapPrior:
+        if map_cell_size_m <= 0.0:
+            raise MapUpdateError("map_cell_size_m must be positive")
+        grid_cols = max(1, math.ceil(domain_width_m / map_cell_size_m))
+        grid_rows = max(1, math.ceil(domain_height_m / map_cell_size_m))
         cells: list[GridCoord] = []
         points: list[tuple[float, float]] = []
-        for row in range(physical.motion.grid_rows):
-            for col in range(physical.motion.grid_cols):
+        for row in range(grid_rows):
+            for col in range(grid_cols):
                 cell = GridCoord(row, col)
                 center = cell_center_m(
                     cell,
-                    origin_x_m=physical.origin_x_m,
-                    origin_y_m=physical.origin_y_m,
-                    cell_size_m=physical.cell_size_m,
-                    altitude_m=physical.altitude_m,
+                    origin_x_m=origin_x_m,
+                    origin_y_m=origin_y_m,
+                    cell_size_m=map_cell_size_m,
+                    altitude_m=altitude_m,
                 )
                 cells.append(cell)
                 points.append((center[0], center[1]))
+
         buoys: list[BuoyPrior] = []
         links: list[LinkPrior] = []
-        for spec in physical.buoys:
+        for spec in buoy_specs:
             located = cell_of_xy(
                 spec.anchor_x_m,
                 spec.anchor_y_m,
-                origin_x_m=physical.origin_x_m,
-                origin_y_m=physical.origin_y_m,
-                cell_size_m=physical.cell_size_m,
-                grid_rows=physical.motion.grid_rows,
-                grid_cols=physical.motion.grid_cols,
+                origin_x_m=origin_x_m,
+                origin_y_m=origin_y_m,
+                cell_size_m=map_cell_size_m,
+                grid_rows=grid_rows,
+                grid_cols=grid_cols,
             )
             if located is None:
-                column = math.floor((spec.anchor_x_m - physical.origin_x_m) / physical.cell_size_m)
-                row = math.floor((physical.origin_y_m - spec.anchor_y_m) / physical.cell_size_m)
-                located = GridCoord(int(row), int(column))
+                c_idx = min(max(0, math.floor((spec.anchor_x_m - origin_x_m) / map_cell_size_m)), grid_cols - 1)
+                r_idx = min(max(0, math.floor((origin_y_m - spec.anchor_y_m) / map_cell_size_m)), grid_rows - 1)
+                located = GridCoord(int(r_idx), int(c_idx))
             buoys.append(
                 BuoyPrior(
                     buoy_id=spec.buoy_id,
                     anchor=located,
                     anchor_x_m=spec.anchor_x_m,
                     anchor_y_m=spec.anchor_y_m,
-                    antenna_height_m=physical.buoy_antenna_height_m,
+                    antenna_height_m=buoy_antenna_height_m,
                     radius_m=spec.radius_m,
                     sigma_m=spec.sigma_m,
                     tau_s=spec.tau_s,
                 )
             )
-            links.append(LinkPrior("buoy_to_uav", spec.buoy_id, physical.buoy_to_uav))
-        links.append(LinkPrior("uav_to_shore", SHORE_BASE_ID, physical.uav_to_shore))
-        shore = cell_center_m(
-            physical.motion.shore_base_cell,
-            origin_x_m=physical.origin_x_m,
-            origin_y_m=physical.origin_y_m,
-            cell_size_m=physical.cell_size_m,
-            altitude_m=physical.shore_antenna_height_m,
-        )
-        period = (
-            physical.cell_size_m / physical.ground_speed_mps
-            + physical.sense_duration_s
-            + physical.communicate_duration_s
-        )
+            links.append(LinkPrior("buoy_to_uav", spec.buoy_id, buoy_link))
+        links.append(LinkPrior("uav_to_shore", SHORE_BASE_ID, shore_link))
+
         return cls(
             cells=tuple(cells),
             points_xy=tuple(points),
-            origin_x_m=physical.origin_x_m,
-            origin_y_m=physical.origin_y_m,
-            cell_size_m=physical.cell_size_m,
-            grid_rows=physical.motion.grid_rows,
-            grid_cols=physical.motion.grid_cols,
-            altitude_m=physical.altitude_m,
-            wind_mean_east_mps=physical.wind_mean_east_mps,
-            wind_mean_north_mps=physical.wind_mean_north_mps,
-            wind_sigma_mps=physical.wind_sigma_mps,
-            wind_length_m=physical.wind_length_m,
-            wind_tau_s=physical.wind_tau_s,
-            wind_noise_mps=scenario.wind_noise_mps,
+            origin_x_m=origin_x_m,
+            origin_y_m=origin_y_m,
+            cell_size_m=map_cell_size_m,
+            grid_rows=grid_rows,
+            grid_cols=grid_cols,
+            altitude_m=altitude_m,
+            wind_mean_east_mps=wind_mean_east_mps,
+            wind_mean_north_mps=wind_mean_north_mps,
+            wind_sigma_mps=wind_sigma_mps,
+            wind_length_m=wind_length_m,
+            wind_tau_s=wind_tau_s,
+            wind_noise_mps=wind_noise_mps,
             buoys=tuple(buoys),
-            radar_range_noise_m=scenario.radar_range_noise_m,
-            radar_azimuth_noise_rad=scenario.radar_azimuth_noise_rad,
-            pilot_noise_db=scenario.pilot_noise_db,
-            link_min_distance_m=physical.link_min_distance_m,
-            link_max_distance_m=physical.link_max_distance_m,
+            radar_range_noise_m=radar_range_noise_m,
+            radar_azimuth_noise_rad=radar_azimuth_noise_rad,
+            pilot_noise_db=pilot_noise_db,
+            link_min_distance_m=link_min_distance_m,
+            link_max_distance_m=link_max_distance_m,
             links=tuple(links),
-            shore_xyz=shore,
-            decision_period_s=period,
+            shore_xyz=(shore_xy.x_m, shore_xy.y_m, shore_antenna_height_m),
         )

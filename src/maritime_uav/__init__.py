@@ -1,12 +1,10 @@
-"""Task-driven active mapping and cooperative planning for maritime UAVs.
+"""Centralized event-driven active mapping and recurrent PPO for maritime UAV delivery.
 
-Grid motion, the physical mode, phased sensing and delivery, the shared
-probabilistic map, route demand, an explicit branch world model, a paired
-active-refresh check, and a finite-budget particle search are implemented.
-Learning and risk probability are not. Importing this package does not load
-a deep-learning framework.
+Implements continuous-waypoint multi-UAV flight, two-round event-driven missions,
+shore probabilistic map posterior updates, legal joint candidate screening,
+centralized recurrent PPO, and training-only counterfactual observation-value
+auxiliary supervision.
 """
 
-__version__ = "0.0.0"
-
-STATUS = "pomcpow"
+__version__ = "0.1.0"
+STATUS = "event_driven_recurrent_ppo"

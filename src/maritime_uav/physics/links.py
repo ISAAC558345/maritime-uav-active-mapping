@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from maritime_uav.core.types import GridCoord
-from maritime_uav.envs.errors import PhysicalStateError
+from maritime_uav.core.errors import PhysicalStateError
 from maritime_uav.physics.constants import BOLTZMANN_J_PER_K, SPEED_OF_LIGHT_MPS
 from maritime_uav.physics.random import clone_generator, named_generator
 from maritime_uav.physics.wind import covariance_factor, covariance_matrix, ou_transition
@@ -209,7 +209,7 @@ def propagation(
 
 @dataclass
 class ResidualField:
-    """One slow residual, in dB, over UAV cells for one remote object."""
+    """One slow residual, in dB, over physical support points for one remote object."""
 
     key: tuple[str, str]
     sigma_db: float
@@ -217,6 +217,8 @@ class ResidualField:
     values_db: np.ndarray
     factor: np.ndarray | None
     generator: np.random.Generator
+    points_xy: tuple[tuple[float, float], ...] = ()
+    length_m: float = 250.0
 
     def clone(self) -> ResidualField:
         return ResidualField(
@@ -226,10 +228,28 @@ class ResidualField:
             values_db=self.values_db.copy(),
             factor=None if self.factor is None else self.factor.copy(),
             generator=clone_generator(self.generator),
+            points_xy=self.points_xy,
+            length_m=self.length_m,
         )
 
     def at(self, index: int) -> float:
         return float(self.values_db[index])
+
+    def at_xy(self, x_m: float, y_m: float) -> float:
+        """Evaluate residual in dB at any continuous planar coordinate ``(x_m, y_m)``."""
+
+        if not self.points_xy:
+            return float(self.values_db[0])
+        weights: list[tuple[float, int]] = []
+        for idx, (px, py) in enumerate(self.points_xy):
+            d2 = (x_m - px) ** 2 + (y_m - py) ** 2
+            if d2 < 1e-12:
+                return float(self.values_db[idx])
+            weights.append((d2, idx))
+        weights.sort(key=lambda item: item[0])
+        top = weights[: min(4, len(weights))]
+        inv_sum = sum(1.0 / d2 for d2, _ in top)
+        return float(sum(((1.0 / d2) / inv_sum) * float(self.values_db[idx]) for d2, idx in top))
 
     def advance(self, dt_s: float) -> None:
         if self.sigma_db == 0.0 or dt_s == 0.0:
@@ -267,4 +287,6 @@ def make_residual(
         values_db=values,
         factor=factor,
         generator=generator,
+        points_xy=points_xy,
+        length_m=length_m,
     )
