@@ -1,0 +1,42 @@
+{
+  "feature/step-01-grid-env": {
+    "old_sha": "bba094c5f7a17fb3402434fb489abbf1eb4a3b52",
+    "new_sha": "1c337d45255162366dc0766b1bb623cdbfd8c209"
+  },
+  "feature/step-02-physical-env": {
+    "old_sha": "4915e02bf368cce0761ee6059e21612e4d422830",
+    "new_sha": "5828f42bccf4980ec2a0d9725a175a85051cd43b"
+  },
+  "feature/step-03-sensing-delivery": {
+    "old_sha": "e65c977aef5fb5946f378ef7f91ad837d2b0e42a",
+    "new_sha": "581ed8d6f3bd6e4faada11a99f7b48b10195f477"
+  },
+  "feature/step-04-belief-map": {
+    "old_sha": "8d6958fd69d88bf1b6ffb02c59dc04e69c05a9b5",
+    "new_sha": "a443ac95c057ebd9969c1b9e17cefb27bd073322"
+  },
+  "feature/step-05-information-demand": {
+    "old_sha": "fa9bbe8103a1911713753a43de774917951107b9",
+    "new_sha": "618e3cefd4b4db6bf72a869384e7ade5237c9494"
+  },
+  "feature/step-06-world-model": {
+    "old_sha": "f41f97a9c9603bf95d64bb56a23b79d03b7b5991",
+    "new_sha": "ef8f5ec0ac3e8c79f1f7b9271b4e59a03f8b39cd"
+  },
+  "feature/step-07-active-refresh": {
+    "old_sha": "6503113ecf4eee42e0fc98400586cf167aaab753",
+    "new_sha": "f7a1e352c406f3dc25c209055f588fdb9c2677bb"
+  },
+  "feature/step-08-pomcpow": {
+    "old_sha": "aab3be590afa3cbf3f4bea39e1f4672b1a7ac48d",
+    "new_sha": "c76c43ed10e68026a6fdc2c48a7a2892f6091c2a"
+  },
+  "main": {
+    "old_sha": "047e9226ec02bd69860c9b03804200050942de7b",
+    "new_sha": "76dd6d44949a6893d61f9121a02048e6b2ea0e01"
+  },
+  "validation/experiments": {
+    "old_sha": "dbc41918de190a4f16c04588550da3e8263529a9",
+    "new_sha": "775ceb4bb665e4a9995a338fdf2337d679443246"
+  }
+}
