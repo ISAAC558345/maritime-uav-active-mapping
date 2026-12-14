@@ -1,17 +1,9 @@
 # Modeling Assumptions
 
-## Retained Physical & Operational Assumptions
-
-1. **Normal flight operation**: No crash model, mission-risk probability limit, or survivor-conditional risk budget is modeled. Feasibility is enforced via battery/energy, cache capacity, communication range, leg commitment, and absolute packet deadlines.
-2. **Continuous waypoint motion decoupled from map storage**: UAVs fly straight continuous segments between `Point2D` waypoints at configured ground speed with bounded physics substeps for rotor propulsion integration. Changing `map_cell_size_m` affects only shore belief storage bins, never physical leg length, travel duration, or propulsion energy.
-3. **Phased sensing and fixed-rate direct shore upload**: Each service/probe stop performs local radar sensing (used for on-board beam boresight alignment together with any on-time forwarded shared radar), fixed-duration pilot probing, and fixed-bit-rate collection/shore upload under the configured SNR threshold. No adaptive MCS or waveform design is introduced.
-4. **Strict shore information permissions & three-state summaries**:
-   - Shore receives only released work orders, public demand cues, vehicle telemetry, and arrived summaries.
-   - Missing/failed pilots are recorded explicitly as `CONFIRMED_NO_PILOT` (never fabricated as `0 dB`). Unarrived summaries are tracked as pending (`UNAVAILABLE_OR_UNCONFIRMED`).
-   - Late summaries never rewrite already locked flight legs, though they may still update the shore map for subsequent rounds.
-   - Late downlink commands cause onboard execution of the preloaded/last-acknowledged fallback without rewriting the policy's recorded sampled action.
-5. **Two-round continuous horizon & sole objective**:
-   - New round work orders append packets at `release_time_s` without resetting the clock, physical world, belief map, UAV caches, absolute deadlines, locked legs, or in-flight messages.
-   - Team reward is strictly undiscounted (`gamma = 1.0`) sum of `importance * size_bits` for packets completing first shore arrival at `T_p <= D_p` (inclusive). No auxiliary rewards are added for map refreshes, caching, SNR gains, or reassignments.
-6. **Historical frame-based vs. current event-driven distinction**:
-   - Archived experiments `E01`–`E08` under `docs/experiments/results/` were executed under the historical fixed-frame (16 s step) protocol. Their raw data, reports, and statistics are preserved verbatim as empirical motivation and regression references, clearly separated from the current continuous event-driven environment.
+1. **Normal flight operation**: No crash model, 1% mission-risk probability limit, or survivor-conditional risk budget is modeled. Feasibility is enforced via battery/energy bounds (no zero-battery continuation), cache capacity, communication range, leg commitment, and absolute packet deadlines.
+2. **Event-partition-invariant exogenous fields & decoupled map grid**: Wind, moored buoys, and link residuals follow absolute-time `AbsoluteOUPath` trajectories so inserting unrelated events or changing event step splits never alters the physical sample path. Continuous straight-line flight legs are decoupled from shore map storage cell size `map_cell_size_m`.
+3. **Exact-time phased sensing and serial per-packet settlement**: Local radar sensing, buoy-to-UAV collection, pilot probing, and each packet in a batch shore upload settle at their own exact physical completion timestamps using the channel at that instant (never retroactively at batch end, never reading future channels).
+4. **Separated command timing and strict onboard fallback**: Decision, send, arrival, lock (`t_dec + command_lead_time_s`), and departure times are explicitly separated. Positive `downlink_command_delay_s <= command_lead_time_s` arrives on time; late commands execute strictly the onboard preloaded or last-acknowledged `FallbackPlan` and never inspect unarrived commands.
+5. **Strict shore information permissions & three-state summaries**: Shore features and candidates depend only on `ShoreDecisionView` and public constants—never on total/unreleased packet counts, future truth, seeds, or unarrived summary contents. `CONFIRMED_NO_PILOT` is never fabricated as `0 dB`, and `pending_summary_count` does not leak counterfactual masking before arrival.
+6. **Two-round continuous horizon & sole objective**: New rounds append work orders at `release_time_s` without resetting the clock, physical world, belief map, UAV caches, absolute deadlines, locked legs, or in-flight messages. Team reward is strictly undiscounted (`gamma = 1.0`) sum of `importance * size_bits` for first on-time shore arrivals (`T_p <= D_p`).
+7. **Historical frame-based vs. current event-driven distinction**: Archived `E01`–`E08` results under `docs/experiments/results/` belong to the pre-refactor fixed-frame protocol and are preserved verbatim as empirical motivation and regression references.

@@ -9,15 +9,18 @@ import numpy as np
 import pytest
 import torch
 
-from maritime_uav.env.config import PacketSpec, load_event_mission_config
+from maritime_uav.core.types import Point2D, ProbeSpec
+from maritime_uav.env.config import PacketSpec, UAVSpec, load_event_mission_config
 from maritime_uav.env.mission_env import EventDrivenMissionEnv
 from maritime_uav.learning.counterfactual import (
-    CounterfactualLabelRecord,
+    ProbeDispatchRecord,
     decompose_route_value_I_and_Delta,
-    evaluate_counterfactual_for_probe,
+    evaluate_designated_message_counterfactual,
 )
 from maritime_uav.learning.features import (
+    candidate_feature_dim,
     extract_candidate_features,
+    extract_probe_target_features,
     extract_shore_state_features,
     shore_state_feature_dim,
 )
@@ -40,6 +43,220 @@ DEFAULT_SCENARIO = REPO_ROOT / "configs" / "scenarios" / "two_round_default.yaml
 DEFAULT_PPO_CFG = REPO_ROOT / "configs" / "learning" / "recurrent_ppo.yaml"
 
 
+def _make_switcher_policy(
+    cfg,
+    *,
+    state_dim: int,
+    cand_dim: int,
+    prefer_point_when_unseen_xy: tuple[float, float],
+    prefer_point_when_seen_xy: tuple[float, float],
+) -> SharedRecurrentActorCritic:
+    """Build a tiny deterministic public-only policy whose choice reacts to buoy_beta observation age.
+
+    Zero hidden truth is used: it reads only ``state_feat`` (buoy_beta link age / summary arrival
+    count) and ``cand_feats`` (uav_1 target coordinates).
+    """
+
+    net = SharedRecurrentActorCritic(
+        NetworkConfig(
+            state_dim=state_dim,
+            candidate_dim=cand_dim,
+            hidden_dim=16,
+            candidate_embed_dim=16,
+            use_aux_head=True,
+        )
+    )
+    with torch.no_grad():
+        for p in net.parameters():
+            p.zero_()
+        # We construct a minimal linear-like response inside the standard architecture:
+        # In state_feat, index 5 is valid_summaries/10 and index 6 is no_pilot_summaries/10.
+        # Channel 0 outputs tanh(20 * ((f[5] + f[6]) - 0.05)):
+        # => negative (~ -0.76) when no summary arrived (z=0), positive (~ +0.76) when 1 summary arrived (z=1).
+        net.state_encoder[0].weight[0, 5] = 20.0
+        net.state_encoder[0].weight[0, 6] = 20.0
+        net.state_encoder[0].bias[0] = -1.0
+        # Configure GRUCell so hidden[0] tracks input[0]:
+        # PyTorch GRUCell gate order is (r, z, n); setting b_z = -6 gives z ~ 0 => h' ~ n.
+        H = net.config.hidden_dim
+        net.gru.bias_ih[H : 2 * H] = -6.0
+        net.gru.weight_ih[2 * H + 0, 0] = 4.0
+
+        # Exact cand_feats layout from features.py (base=11, per-UAV stride=13):
+        #   +0: hold, +1: locked_continue, +2: service_collect, +3: direct_with_probe,
+        #   +4: dedicated_probe, +5: upload_shore, +6: tx, +7: ty = (origin_y - y) / height_m
+        u0 = 11
+        u1 = 11 + 13
+        # Channel 0 of candidate_encoder: +1 if candidate is a service leg (collect or direct_probe) for uav_1
+        net.candidate_encoder[0].weight[0, u1 + 2] = 4.0
+        net.candidate_encoder[0].weight[0, u1 + 3] = 4.0
+        net.candidate_encoder[0].bias[0] = -2.0
+        # Channel 1 of candidate_encoder: +1 near prefer_point_when_seen, -1 near prefer_point_when_unseen along ty
+        ty_unseen = (cfg.origin_y_m - prefer_point_when_unseen_xy[1]) / max(1.0, cfg.domain_height_m)
+        ty_seen = (cfg.origin_y_m - prefer_point_when_seen_xy[1]) / max(1.0, cfg.domain_height_m)
+        mid_ty = 0.5 * (ty_seen + ty_unseen)
+        sign = 1.0 if (ty_seen - ty_unseen) >= 0.0 else -1.0
+        net.candidate_encoder[0].weight[1, u1 + 7] = sign * 25.0
+        net.candidate_encoder[0].bias[1] = -sign * 25.0 * mid_ty
+        # Channel 2 of candidate_encoder: +1 if candidate is upload_shore for uav_1 (u1 + 5)
+        net.candidate_encoder[0].weight[2, u1 + 5] = 4.0
+        net.candidate_encoder[0].bias[2] = -2.0
+        # Channel 3 of candidate_encoder: +1 if uav_0 is hold or locked_continue (u0 + 0 / u0 + 1)
+        net.candidate_encoder[0].weight[3, u0 + 0] = 4.0
+        net.candidate_encoder[0].weight[3, u0 + 1] = 4.0
+        net.candidate_encoder[0].bias[3] = -2.0
+
+        # policy_head: joint = [u_hidden (16), cand_embed (16)] -> hidden (8) -> 1
+        # Unit 0: reward service legs for uav_1 strongly
+        net.policy_head[0].weight[0, H + 0] = 3.0
+        net.policy_head[2].weight[0, 0] = 4.0
+        # Unit 1: reward upload legs for uav_1 strongly (so once uav_1 has cached pkt, it uploads immediately!)
+        net.policy_head[0].weight[1, H + 2] = 4.0
+        net.policy_head[2].weight[0, 1] = 8.0
+        # Unit 2 & 3 implement product-like sign(h[0] * c[1]):
+        net.policy_head[0].weight[2, 0] = 3.0
+        net.policy_head[0].weight[2, H + 1] = 3.0
+        net.policy_head[0].bias[2] = -2.0
+        net.policy_head[0].weight[3, 0] = -3.0
+        net.policy_head[0].weight[3, H + 1] = -3.0
+        net.policy_head[0].bias[3] = -2.0
+        net.policy_head[2].weight[0, 2] = 3.0
+        net.policy_head[2].weight[0, 3] = 3.0
+        # Unit 4: strongly prefer uav_0 holding after completing its probe
+        net.policy_head[0].weight[4, H + 3] = 4.0
+        net.policy_head[2].weight[0, 4] = 6.0
+    net.eval()
+    return net
+
+
+def _run_real_counterfactual_case(
+    *,
+    point_p: Point2D,
+    point_q: Point2D,
+    other_loss_db: float,
+    prefer_unseen: tuple[float, float],
+    prefer_seen: tuple[float, float],
+):
+    """Run a genuine end-to-end designated-message counterfactual branch pair and return the record."""
+
+    cfg_base = load_event_mission_config(DEFAULT_SCENARIO)
+    tiny_pkts = (PacketSpec("pkt_beta", 1, "buoy_beta", 100, 1.0, 0.0, 60.0),)
+    # Place uav_0 right next to point_p so dedicated_probe completes quickly (~3 s) before uav_1 finishes hold (12 s);
+    # Place uav_1 symmetrically at (620, 500) so both near_pt (820, 710) and far_pt (820, 290) are ~290 m (~24 s) away.
+    uavs = (
+        replace(cfg_base.uavs[0], start_point=Point2D(point_p.x_m - 20.0, point_p.y_m)),
+        replace(cfg_base.uavs[1], start_point=Point2D(620.0, 500.0)),
+    )
+    cfg = replace(
+        cfg_base,
+        uavs=uavs,
+        packets=tiny_pkts,
+        demand_cues=(),
+        buoy_service_points={
+            "buoy_alpha": cfg_base.buoy_service_points["buoy_alpha"],
+            "buoy_beta": (point_p, point_q),
+        },
+        hold_step_s=12.0,
+        uplink_summary_delay_s=1.0,
+        downlink_command_delay_s=0.0,
+        buoy_to_uav=replace(cfg_base.buoy_to_uav, other_loss_db=other_loss_db, residual_sigma_db=0.0),
+        uav_to_shore=replace(cfg_base.uav_to_shore, other_loss_db=10.0, residual_sigma_db=0.0),
+        horizon_end_s=65.0,
+        max_candidates=200,
+        max_decisions=24,
+    )
+    env = EventDrivenMissionEnv(cfg)
+    env.reset(seed=7)
+    cands0 = env.legal_candidates()
+    # Select dedicated_probe by uav_0 on buoy_beta at point_p while uav_1 holds until t=12 s
+    probe_cand = next(
+        c
+        for c in cands0
+        if c.category == "dedicated_probe"
+        and any(
+            a.uav_id == "uav_0"
+            and a.probe_buoy_id == "buoy_beta"
+            and abs(a.target_point.x_m - point_p.x_m) < 1e-3
+            and abs(a.target_point.y_m - point_p.y_m) < 1e-3
+            for a in c.assignments
+        )
+        and any(a.uav_id == "uav_1" and a.action_kind == "hold" for a in c.assignments)
+    )
+    probe_idx = cands0.index(probe_cand)
+    policy = _make_switcher_policy(
+        cfg,
+        state_dim=shore_state_feature_dim(cfg),
+        cand_dim=candidate_feature_dim(cfg),
+        prefer_point_when_unseen_xy=prefer_unseen,
+        prefer_point_when_seen_xy=prefer_seen,
+    )
+    h0 = policy.init_hidden(1)
+    s0 = extract_shore_state_features(env.current_view(), cfg, env.mapper)
+    with torch.no_grad():
+        h_after_0 = policy.encode_step(torch.as_tensor(s0, dtype=torch.float32).unsqueeze(0), h0)
+
+    pre_env0 = env.clone()
+    tr0 = env.step(probe_cand.candidate_id)
+    assert probe_cand.probe_specs
+    spec: ProbeSpec = probe_cand.probe_specs[0]
+    dispatch = ProbeDispatchRecord(
+        probe_spec=spec,
+        origin_decision_index=0,
+        origin_decision_time_s=0.0,
+        origin_action_index=probe_idx,
+        origin_candidate_id=probe_cand.candidate_id,
+        origin_candidate_category=probe_cand.category,
+        probe_target_feat=extract_probe_target_features(spec, cfg),
+    )
+
+    # Check if summary already arrived during step 0; otherwise advance until the step that delivers it
+    for s in tr0.new_arrived_summaries:
+        if s.probe_id == spec.probe_id:
+            return evaluate_designated_message_counterfactual(
+                pre_arrival_env=pre_env0,
+                pre_arrival_hidden=h0,
+                step_candidate_id=probe_cand.candidate_id,
+                prefix_reward_before_fork=0.0,
+                dispatch=dispatch,
+                target_message_id=s.message_id,
+                summary_arrival_time_s=s.shore_arrival_time_s,
+                policy_snapshot=policy,
+                world_seed=7,
+                deterministic_policy=True,
+            )
+
+    cur_hidden = h_after_0
+    prefix_r = tr0.reward
+    while not env._terminated and not env._truncated:
+        view = env.current_view()
+        cands = env.legal_candidates()
+        s_np = extract_shore_state_features(view, cfg, env.mapper)
+        c_np, m_np = extract_candidate_features(cands, max_candidates=cfg.max_candidates, horizon_s=cfg.horizon_end_s, config=cfg)
+        a_idx, _, _, next_hidden, _ = policy.act_single(s_np, c_np, m_np, cur_hidden, deterministic=True)
+        cid = cands[a_idx].candidate_id
+        pre_env = env.clone()
+        pre_h = cur_hidden.detach().clone()
+        tr = env.step(cid)
+        for s in tr.new_arrived_summaries:
+            if s.probe_id == spec.probe_id:
+                return evaluate_designated_message_counterfactual(
+                    pre_arrival_env=pre_env,
+                    pre_arrival_hidden=pre_h,
+                    step_candidate_id=cid,
+                    prefix_reward_before_fork=prefix_r,
+                    dispatch=dispatch,
+                    target_message_id=s.message_id,
+                    summary_arrival_time_s=s.shore_arrival_time_s,
+                    policy_snapshot=policy,
+                    world_seed=7,
+                    deterministic_policy=True,
+                )
+        cur_hidden = next_hidden
+        prefix_r += tr.reward
+
+    raise AssertionError("Probe summary never reached shore before episode end")
+
+
 def test_strip_aux_head_preserves_exact_policy_and_value_outputs() -> None:
     """Removing aux_head for deployment must yield bit-identical logits, probs, and V(h)."""
     cfg = load_event_mission_config(DEFAULT_SCENARIO)
@@ -48,11 +265,17 @@ def test_strip_aux_head_preserves_exact_policy_and_value_outputs() -> None:
     cands = env.legal_candidates()
 
     s_np = extract_shore_state_features(view, cfg, env.mapper)
-    c_np, m_np = extract_candidate_features(cands, max_candidates=cfg.max_candidates, horizon_s=cfg.horizon_end_s)
+    c_np, m_np = extract_candidate_features(cands, max_candidates=cfg.max_candidates, horizon_s=cfg.horizon_end_s, config=cfg)
 
     torch.manual_seed(123)
     net_aux = SharedRecurrentActorCritic(
-        NetworkConfig(state_dim=shore_state_feature_dim(cfg), hidden_dim=32, candidate_embed_dim=16, use_aux_head=True)
+        NetworkConfig(
+            state_dim=shore_state_feature_dim(cfg),
+            candidate_dim=candidate_feature_dim(cfg),
+            hidden_dim=32,
+            candidate_embed_dim=16,
+            use_aux_head=True,
+        )
     )
     net_aux.eval()
     net_inf = net_aux.strip_aux_head()
@@ -82,7 +305,12 @@ def test_counterfactual_state_isolation_and_I_Delta_identity() -> None:
 
     torch.manual_seed(7)
     net = SharedRecurrentActorCritic(
-        NetworkConfig(state_dim=shore_state_feature_dim(cfg), hidden_dim=32, use_aux_head=True)
+        NetworkConfig(
+            state_dim=shore_state_feature_dim(cfg),
+            candidate_dim=candidate_feature_dim(cfg),
+            hidden_dim=32,
+            use_aux_head=True,
+        )
     ).clone_frozen_snapshot()
     h0 = net.init_hidden(1)
 
@@ -99,69 +327,60 @@ def test_counterfactual_state_isolation_and_I_Delta_identity() -> None:
     assert env.physical_snapshot() == snap_before
     # Exact algebraic identity Delta(h) = R(h) + I(h, m) - I(h, d)
     assert abs(decomp.identity_residual) <= 1e-12
+    assert isinstance(decomp.direct_avail_deliveries, tuple)
+    assert isinstance(decomp.detour_avail_deliveries, tuple)
 
 
-def test_constructible_positive_zero_and_negative_counterfactual_labels() -> None:
-    """Minimal verifiable unit cases producing positive (+100), zero (0), and negative (-100) Y labels."""
-    cfg_base = load_event_mission_config(DEFAULT_SCENARIO)
-    # Construct a tiny 1-round 2-point scenario where uav_0 probes buoy_beta at P and uav_1 chooses P vs Q
-    tiny_pkts = (
-        PacketSpec("pkt_beta", 1, "buoy_beta", 100, 1.0, 0.0, 140.0),
+def test_constructible_real_positive_zero_and_negative_counterfactual_labels() -> None:
+    """End-to-end real physical branches must deterministically produce Y = +100, 0, and -100."""
+    # Buoy beta anchor is at (820, 740).
+    # Far point (820, 290) is ~460 m slant range (SNR ~ -6.3 dB at other_loss_db=40 -> fails)
+    # vs near point (820, 710) is ~101.5 m slant range (SNR ~ +6.8 dB at other_loss_db=40 -> succeeds).
+    near_pt = Point2D(820.0, 710.0)
+    far_pt = Point2D(820.0, 290.0)
+
+    # 1. Positive Y = +100.0: unseen policy sends uav_1 to far_pt (fails), seen policy redirects to near_pt (succeeds)
+    rec_pos = _run_real_counterfactual_case(
+        point_p=far_pt,
+        point_q=near_pt,
+        other_loss_db=40.0,
+        prefer_unseen=(far_pt.x_m, far_pt.y_m),
+        prefer_seen=(near_pt.x_m, near_pt.y_m),
     )
-    # Case 1 (zero label): both P and Q comfortably pass regardless of message -> Y == 0.0
-    cfg_zero = replace(
-        cfg_base,
-        packets=tiny_pkts,
-        uplink_summary_delay_s=0.5,
-        buoy_to_uav=replace(cfg_base.buoy_to_uav, other_loss_db=10.0, residual_sigma_db=0.0),
-        uav_to_shore=replace(cfg_base.uav_to_shore, other_loss_db=10.0, residual_sigma_db=0.0),
+    assert rec_pos.completed_to_common_horizon is True
+    assert rec_pos.return_available == pytest.approx(100.0)
+    assert rec_pos.return_masked == pytest.approx(0.0)
+    assert rec_pos.label_y == pytest.approx(100.0)
+    assert rec_pos.first_divergence_time_s is not None
+    assert rec_pos.first_divergence_time_s >= rec_pos.summary_arrival_time_s - 1e-9
+
+    # 2. Zero Y = 0.0: both near_pt and far_pt comfortably pass -> G^1 == G^0 == 100.0
+    rec_zero = _run_real_counterfactual_case(
+        point_p=far_pt,
+        point_q=near_pt,
+        other_loss_db=10.0,
+        prefer_unseen=(far_pt.x_m, far_pt.y_m),
+        prefer_seen=(near_pt.x_m, near_pt.y_m),
     )
-    env_z = EventDrivenMissionEnv(cfg_zero)
-    env_z.reset(seed=1)
-    probe_c = next(c for c in env_z.legal_candidates() if c.category == "dedicated_probe")
-    env_z.step(probe_c.candidate_id)
-    msg_ids = env_z.next_summary_arrival_message_ids()
-    torch.manual_seed(1)
-    snap_net = SharedRecurrentActorCritic(
-        NetworkConfig(state_dim=shore_state_feature_dim(cfg_zero), hidden_dim=32)
-    ).clone_frozen_snapshot()
-    rec_zero = evaluate_counterfactual_for_probe(
-        env_z,
-        step_index=0,
-        decision_time_s=0.0,
-        action_index=0,
-        candidate_category="dedicated_probe",
-        target_message_ids=msg_ids,
-        policy_snapshot=snap_net,
-        post_step_hidden=snap_net.init_hidden(1),
-        world_seed=1,
-        deterministic_policy=True,
-    )
+    assert rec_zero.completed_to_common_horizon is True
+    assert rec_zero.return_available == pytest.approx(100.0)
+    assert rec_zero.return_masked == pytest.approx(100.0)
     assert rec_zero.label_y == pytest.approx(0.0)
 
-    # Synthetic verification of positive (+100) and negative (-100) counterfactual labels in PPO aux MSE path:
-    # Demonstrates trainer preserves positive, zero, and negative labels identically without filtering!
-    trainer = RecurrentPPOTrainer(
-        cfg_base,
-        PPOConfig(hidden_dim=32, candidate_embed_dim=16, use_aux_head=True, aux_loss_coef=0.5, ppo_epochs=1),
-        torch_seed=5,
+    # 3. Negative Y = -100.0: unseen policy sends uav_1 to near_pt (succeeds), seen policy redirects to far_pt (fails)
+    rec_neg = _run_real_counterfactual_case(
+        point_p=near_pt,
+        point_q=far_pt,
+        other_loss_db=40.0,
+        prefer_unseen=(near_pt.x_m, near_pt.y_m),
+        prefer_seen=(far_pt.x_m, far_pt.y_m),
     )
-    ep = trainer.collect_episode(world_seed=5, deterministic=False, collect_counterfactuals=False)
-    assert len(ep.steps) >= 3
-    synthetic_labels = (
-        CounterfactualLabelRecord(0, 0.0, ep.steps[0].sampled_action_idx, "dedicated_probe", ("m0",), 200.0, 100.0, +100.0, 2, 2, 4),
-        CounterfactualLabelRecord(1, 10.0, ep.steps[1].sampled_action_idx, "direct_probe", ("m1",), 100.0, 100.0, 0.0, 2, 2, 4),
-        CounterfactualLabelRecord(2, 20.0, ep.steps[2].sampled_action_idx, "dedicated_probe", ("m2",), 100.0, 200.0, -100.0, 2, 2, 4),
-    )
-    ep_labeled = replace(ep, counterfactual_labels=synthetic_labels, extra_branch_sim_steps=12, total_sim_steps=ep.main_sim_steps + 12)
-    stats = trainer.update([ep_labeled])
-    assert stats.aux_label_count == 3
-    assert stats.aux_positive_count == 1
-    assert stats.aux_zero_count == 1
-    assert stats.aux_negative_count == 1
-    assert stats.aux_label_mean == pytest.approx(0.0)
-    assert np.isfinite(stats.aux_loss) and stats.aux_loss > 0.0
-    assert stats.param_delta_l2 > 0.0
+    assert rec_neg.completed_to_common_horizon is True
+    assert rec_neg.return_available == pytest.approx(0.0)
+    assert rec_neg.return_masked == pytest.approx(100.0)
+    assert rec_neg.label_y == pytest.approx(-100.0)
+    assert rec_neg.first_divergence_time_s is not None
+    assert rec_neg.first_divergence_time_s >= rec_neg.summary_arrival_time_s - 1e-9
 
 
 def test_two_round_plain_and_aux_ppo_smoke_and_checkpoint_inference(tmp_path: Path) -> None:
@@ -202,6 +421,7 @@ def test_two_round_plain_and_aux_ppo_smoke_and_checkpoint_inference(tmp_path: Pa
     assert reloaded_inf["ledger_reconciled"] is True
     assert reloaded_inf["total_reward"] == pytest.approx(live_inf["total_reward"])
     assert reloaded_inf["chosen_candidate_ids"] == live_inf["chosen_candidate_ids"]
+    assert reloaded_inf["decision_latency_p95_ms"] >= 0.0
 
 
 def test_fixed_baseline_rules_share_canonical_env() -> None:
@@ -245,4 +465,3 @@ def test_aux_loss_gradient_flows_to_shared_encoder_and_only_main_trajectory_upda
     assert trainer.network.aux_head is not None
     assert trainer.network.value_head[0].weight.grad is None
     assert trainer.network.policy_head[0].weight.grad is None
-

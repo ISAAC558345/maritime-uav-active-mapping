@@ -128,8 +128,11 @@ def test_deterministic_same_timestamp_order_and_parameterized_16s_17s_boundary()
     # delay=0.0 -> command arrives at 16.0 s (applied); delay=1.0 -> arrives at 17.0 s (fallback)
     p1 = PacketSpec("p_r1", 1, "buoy_alpha", 100, 1.0, 0.0, 90.0)
     p2 = PacketSpec("p_r2_16s", 2, "buoy_beta", 100, 1.0, 16.0, 120.0)
-    cfg_16 = replace(cfg_base, packets=(p1, p2), hold_step_s=16.0, downlink_command_delay_s=0.0)
-    cfg_17 = replace(cfg_base, packets=(p1, p2), hold_step_s=16.0, downlink_command_delay_s=1.0)
+    # Preload onboard fallback_action_kind="hold" so t=0 late fallback legitimately holds to t=16 s
+    # without ever reading the unarrived t=0 shore command.
+    uavs_hold_fb = tuple(replace(u, fallback_action_kind="hold") for u in cfg_base.uavs)
+    cfg_16 = replace(cfg_base, uavs=uavs_hold_fb, packets=(p1, p2), hold_step_s=16.0, downlink_command_delay_s=0.0)
+    cfg_17 = replace(cfg_base, uavs=uavs_hold_fb, packets=(p1, p2), hold_step_s=16.0, downlink_command_delay_s=1.0)
 
     env16 = EventDrivenMissionEnv(cfg_16)
     env17 = EventDrivenMissionEnv(cfg_17)
@@ -189,7 +192,8 @@ def test_three_state_summary_and_no_future_truth_or_unarrived_summary_leakage() 
     # Also perturb hidden future buoy/link residuals inside env_b._world!
     assert env_b._world is not None
     for field in env_b._world.residuals:
-        field.values_db[:] += 12.0
+        field.additive_offset_db += 12.0
+        field.set_time(field.time_s)
 
     # Prior to any measurement arriving, shore inputs, candidates, and policy probabilities MUST be bit-identical
     s_a = extract_shore_state_features(view_a, cfg_a, env_a.mapper)

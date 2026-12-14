@@ -22,8 +22,9 @@ This directory records the byte-preserving author-trailer cleanup executed acros
 
 ## Verification & Historical Exact Rerun
 
-1. Verify archived E01–E08 integrity, foreign keys, packet ledgers, key metrics, and SHA mapping without modifying historical files:
+1. Verify archived `E01`–`E08` offline data integrity (required columns, primary keys, non-empty reports, foreign-key target contents, per-packet ledgers, summary statistics recomputation, recursive nested SHA scan, 51-row commit map) **and** Git-object integrity (exact blob SHA-256 comparison against frozen `775ceb4bb665e4a9995a338fdf2337d679443246`, accessible commit `tree_sha` & zero-Cursor-trailer checks, `HEAD` ancestry, and all 8 historical branch refs):
    ```bash
    python scripts/verify_historical_results.py
    ```
-2. If you need to re-execute the historical frame-based E01–E08 runners themselves, check out the corresponding **cleaned** commit in an external temporary git worktree (e.g., `git worktree add ../hist-e08 80691e354686a8622b25205285f8f762bd76a4c7`) rather than re-introducing deprecated grid-motion modules into the current event-driven codebase.
+   To run offline archive verification only (e.g., on an extracted archive without `.git`), pass `--skip-git`. The report explicitly separates `offline_matched` and `git_status` (`verified`, `failed`, `skipped`, or `unverified_git_unavailable`).
+2. If you need to re-execute the historical frame-based `E01`–`E08` runners themselves, check out the corresponding **cleaned** commit in an external temporary git worktree (e.g., `git worktree add ../hist-e08 80691e354686a8622b25205285f8f762bd76a4c7`) rather than re-introducing deprecated grid-motion modules into the current event-driven codebase.

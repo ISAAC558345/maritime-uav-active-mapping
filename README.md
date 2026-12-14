@@ -8,23 +8,23 @@ Centralized, event-driven active mapping and cooperative scheduling for multi-UA
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Continuous physical models (propulsion, wind, moored buoys, directed links, transfer accounting) | **Implemented & tested** | Continuous flight legs are decoupled from map storage grid cell size. |
-| Shore spatiotemporal probabilistic map (`GP-Kalman` wind/links + `EKF` buoy offsets) | **Implemented & tested** | Public-only posterior updates; `CONFIRMED_NO_PILOT` is never fabricated as `0 dB`. |
-| Event-driven two-round continuous mission environment, ledger, & Top-K joint candidate screening | **Implemented & tested** | Shared absolute clock, continuous cache/map/in-flight messages across rounds; undiscounted (`gamma = 1.0`) first on-time weighted bits objective. |
-| Centralized recurrent PPO (`GRU` backbone + masked candidate policy + value head) & training-only counterfactual aux head | **Implemented & small-sample smoke verified** | Verified end-to-end on small fixed-seed runs, gradient flow, counterfactual state isolation, checkpoint save/load, and aux-stripped inference. **No large-scale training or held-out performance claim has been run yet.** |
-| Archived frame-based validation evidence (`E01`–`E08`) & commit migration map | **Preserved & independently verified** | Original archives under `docs/experiments/results/E01`–`E08` and `paper-iteration/` are preserved verbatim; verified via `scripts/verify_historical_results.py`. |
+| Continuous physical models (propulsion, wind, moored buoys, directed links, exact-time transfer accounting) | **Implemented & audited** | Continuous flight legs are decoupled from map storage grid cell size; `AbsoluteOUPath` makes exogenous wind, buoy, and link processes invariant to arbitrary event-time partitioning. |
+| Shore spatiotemporal probabilistic map (`GP-Kalman` wind/links + `EKF` buoy offsets) | **Implemented & audited** | Public-only posterior updates; `CONFIRMED_NO_PILOT` is never fabricated as `0 dB`. |
+| Event-driven two-round continuous mission environment, exact-time packet ledger, & Top-K joint candidate screening | **Implemented & audited** | Shared absolute clock, continuous cache/map/in-flight messages across rounds; exact-time per-packet upload settlement; separated decision/send/arrival/lock/departure timing with zero-leak onboard `FallbackPlan`; unified sub-metre canonical candidate IDs; undiscounted (`gamma = 1.0`) first on-time weighted bits objective. |
+| Centralized recurrent PPO (`GRU` backbone + per-UAV semantic candidate policy + `V(h)`) & training-only counterfactual aux head `f(u, a)` | **Implemented & small-sample smoke verified** | Verified end-to-end on small fixed-seed runs: cross-event designated-message pre-arrival counterfactual forking, pre-arrival causal concealment, constructible real positive/zero/negative labels, isolated main-policy RNG, truncation bootstrapping `V(h_T)`, shared-encoder gradient flow, checkpoint save/load, and aux-stripped pure inference with screening-inclusive latency measurement. **No large-scale training or held-out performance claim has been run yet.** |
+| Archived frame-based validation evidence (`E01`–`E08`) & commit migration map | **Preserved & independently verified** | Original archives under `docs/experiments/results/E01`–`E08` and `paper-iteration/` are preserved verbatim; verified offline and against frozen Git objects via `scripts/verify_historical_results.py`. |
 
 Deprecated first-edition methods (`POMCPOW` tree search, `HGT`/search value estimators, proposal-only PPO, online generative branch search, legacy demand/refresh scoring, mission/survivor risk budgets, and four-neighbor grid-stepping environments) have been completely removed from the codebase.
 
 ## Repository Layout
 
-- `src/maritime_uav/core/` — Core types (`Point2D`, `ShoreDecisionView`, `JointCandidate`, three-state observations, deterministic event priorities) and errors.
-- `src/maritime_uav/physics/` — Continuous-space physical world, rotor propulsion, wind field, bounded buoy motion, directed free-space + residual radio links, and stable-key RNG streams.
+- `src/maritime_uav/core/` — Core types (`Point2D`, `ShoreDecisionView`, `JointCandidate`, `FallbackPlan`, `ProbeSpec`, `PacketTransferEvent`, three-state observations, deterministic event priorities) and errors.
+- `src/maritime_uav/physics/` — Continuous-space physical world, `AbsoluteOUPath` event-partition-invariant exogenous processes, rotor propulsion, wind field, bounded buoy motion, directed free-space + residual radio links, and stable-key RNG streams.
 - `src/maritime_uav/sensing/` — Radar geometry and fixed-rate communication slot/airtime accounting.
 - `src/maritime_uav/mapping/` — Shore `SpatiotemporalBeliefMap` (`GP-Kalman` + `EKF`), public `MapPrior`, and public radar boresight alignment.
-- `src/maritime_uav/env/` — `EventMissionConfig`, `PacketLedger`, `JointCandidateGenerator` (Top-K screening), and `EventDrivenMissionEnv`.
-- `src/maritime_uav/learning/` — Public feature extraction, `SharedRecurrentActorCritic` (`GRU` + masked policy + `V(h)` + optional training-only `f(u, a)`), paired counterfactual branch evaluation (`I(h, a)` & `Delta(h)`), `RecurrentPPOTrainer`, pure inference, and shared-interface fixed baseline rules.
-- `src/maritime_uav/reproducibility/` — Standalone verifier for archived `E01`–`E08` datasets and cleaned commit SHA mapping (`docs/reproducibility/commit-map.csv`).
+- `src/maritime_uav/env/` — `EventMissionConfig`, `PacketLedger`, `JointCandidateGenerator` (canonical sub-metre IDs & Top-K screening), and `EventDrivenMissionEnv`.
+- `src/maritime_uav/learning/` — Public zero-leak feature extraction (`candidate_feature_dim`), `SharedRecurrentActorCritic` (`GRU` + masked policy + `V(h)` + optional training-only `f(u, a)`), designated-message pre-arrival counterfactual evaluation (`I(h, a)` & `Delta(h)`), `RecurrentPPOTrainer`, pure inference, and shared-interface fixed baseline rules.
+- `src/maritime_uav/reproducibility/` — Standalone offline + Git-object verifier for archived `E01`–`E08` datasets and cleaned commit SHA mapping (`docs/reproducibility/commit-map.csv`).
 - `configs/` — Base conventions (`configs/base.yaml`), two-round mission scenario (`configs/scenarios/two_round_default.yaml`), and recurrent PPO configuration (`configs/learning/recurrent_ppo.yaml`).
 - `scripts/` — Runnable CLI entry points for historical archive verification, small-sample two-round smoke checks, and aux-stripped pure inference.
 - `docs/` — Architecture, assumptions, interfaces, physics, testing, historical `E01`–`E08` index & preserved results, and commit migration records.
@@ -47,7 +47,7 @@ pip install -e ".[dev,learning]"
 ### 2. Run Full Test Suite
 
 ```bash
-python -m pytest -q
+python -m pytest -v
 ```
 
 ### 3. Verify Historical `E01`–`E08` Archives & Commit Map
