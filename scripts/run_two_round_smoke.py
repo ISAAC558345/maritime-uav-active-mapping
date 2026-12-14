@@ -2,11 +2,7 @@
 
 Runs a tiny fixed-seed rollout and a bounded number of PPO updates (NOT a formal
 training run or hyperparameter search). Reports all metrics truthfully, including
-zero or negative counterfactual labels.
-
-Examples:
-    python scripts/run_two_round_smoke.py --config configs/scenarios/two_round_default.yaml --ppo-config configs/learning/recurrent_ppo.yaml --episodes 2 --seed 42
-    python scripts/run_two_round_smoke.py --config configs/scenarios/two_round_default.yaml --ppo-config configs/learning/recurrent_ppo.yaml --aux-head --episodes 2 --seed 42 --save-checkpoint outputs/smoke_aux.pt
+truncation status, zero/negative counterfactual labels, and full compute budgets.
 """
 
 from __future__ import annotations
@@ -54,7 +50,6 @@ def main(argv: list[str] | None = None) -> int:
     ]
     stats = trainer.update(rollouts)
 
-    # Pure inference check (aux-stripped)
     inf_res = run_pure_inference(
         mission_cfg,
         trainer.network,
@@ -70,17 +65,41 @@ def main(argv: list[str] | None = None) -> int:
     if args.save_checkpoint is not None:
         trainer.save_checkpoint(args.save_checkpoint)
 
+    cf_summary = [
+        {
+            "origin_decision_index": cf.origin_decision_index,
+            "observer_id": cf.observer_id,
+            "target_buoy_id": cf.target_buoy_id,
+            "probe_id": cf.probe_id,
+            "target_message_id": cf.target_message_id,
+            "summary_arrival_time_s": cf.summary_arrival_time_s,
+            "first_divergence_time_s": cf.first_divergence_time_s,
+            "return_available": cf.return_available,
+            "return_masked": cf.return_masked,
+            "label_y": cf.label_y,
+            "completed_to_common_horizon": cf.completed_to_common_horizon,
+            "selection_reason": cf.selection_reason,
+        }
+        for ep in rollouts
+        for cf in ep.counterfactual_labels
+    ]
+
     payload = {
         "mode": "recurrent_ppo_with_aux" if ppo_cfg.use_aux_head else "recurrent_ppo_plain",
         "scenario_id": mission_cfg.scenario_id,
         "episodes": args.episodes,
         "seed": args.seed,
         "episode_rewards": [ep.total_reward for ep in rollouts],
+        "episode_terminated": [ep.terminated for ep in rollouts],
+        "episode_truncated": [ep.truncated for ep in rollouts],
         "all_ledgers_reconciled": all(ep.ledger_reconciled for ep in rollouts),
         "update_stats": asdict(stats),
+        "counterfactual_records": cf_summary,
         "pure_inference_check": {
             "total_reward": inf_res["total_reward"],
             "decisions": inf_res["decisions"],
+            "terminated": inf_res["terminated"],
+            "truncated": inf_res["truncated"],
             "ledger_reconciled": inf_res["ledger_reconciled"],
             "aux_head_present": inf_res["aux_head_present"],
             "decision_latency_p95_ms": inf_res["decision_latency_p95_ms"],

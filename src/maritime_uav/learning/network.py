@@ -1,4 +1,4 @@
-"""Centralized recurrent GRU Actor–Critic with optional training-only auxiliary head.
+"""Centralized recurrent GRU Actor–Critic with optional target-aware auxiliary head.
 
 Architecture (shared identically between standard recurrent PPO and aux-head PPO):
 - Shared recurrent encoder: ``MLP(state_feat) -> GRUCell -> u_k`` (hidden state
@@ -6,9 +6,10 @@ Architecture (shared identically between standard recurrent PPO and aux-head PPO
 - Masked candidate policy head: scores each legal candidate ``[u_k, embed(a_j)]``
   with illegal slots masked to ``-1e9``.
 - State value head: ``V(h_k) = V_head(u_k)``.
-- Training-only auxiliary head ``f(u_k, a)``: predicts counterfactual observation
-  value ``Y = G^1 - G^0`` for the chosen candidate. At inference, ``strip_aux_head()``
-  removes it while guaranteeing bit-identical policy and value outputs.
+- Training-only auxiliary head ``f(u_k, a, target)``: predicts counterfactual
+  observation value ``Y = G^1 - G^0`` for a designated probe message target.
+  At inference, ``strip_aux_head()`` removes it while guaranteeing bit-identical
+  policy logits, probabilities, value estimates, and GRU hidden states.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 
-from maritime_uav.learning.features import CANDIDATE_FEATURE_DIM
+from maritime_uav.learning.features import CANDIDATE_FEATURE_DIM, PROBE_TARGET_FEATURE_DIM
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class NetworkConfig:
     candidate_dim: int = CANDIDATE_FEATURE_DIM
     hidden_dim: int = 64
     candidate_embed_dim: int = 32
+    probe_target_dim: int = PROBE_TARGET_FEATURE_DIM
     use_aux_head: bool = False
 
 
@@ -60,8 +62,9 @@ class SharedRecurrentActorCritic(nn.Module):
             nn.Linear(config.hidden_dim // 2, 1),
         )
         if config.use_aux_head:
+            aux_in = joint_dim + config.probe_target_dim
             self.aux_head: nn.Module | None = nn.Sequential(
-                nn.Linear(joint_dim, config.hidden_dim // 2),
+                nn.Linear(aux_in, config.hidden_dim // 2),
                 nn.Tanh(),
                 nn.Linear(config.hidden_dim // 2, 1),
             )
@@ -81,6 +84,17 @@ class SharedRecurrentActorCritic(nn.Module):
         embedded = self.state_encoder(state_feat)
         return self.gru(embedded, hidden)
 
+    def estimate_value(
+        self,
+        state_feat: torch.Tensor,
+        hidden: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute ``(V(h_next), h_next)`` without requiring candidate list (for truncation bootstrapping)."""
+
+        next_hidden = self.encode_step(state_feat, hidden)
+        value = self.value_head(next_hidden).squeeze(-1)
+        return value, next_hidden
+
     def forward_step(
         self,
         state_feat: torch.Tensor,
@@ -88,17 +102,7 @@ class SharedRecurrentActorCritic(nn.Module):
         cand_mask: torch.Tensor,
         hidden: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Single decision step forward pass.
-
-        Args:
-            state_feat: ``(B, D_s)``
-            cand_feats: ``(B, K, D_c)``
-            cand_mask: ``(B, K)`` boolean mask of legal candidates
-            hidden: ``(B, H)`` previous GRU hidden state
-
-        Returns:
-            ``(masked_logits [B, K], value [B], next_hidden [B, H], cand_embed [B, K, E])``
-        """
+        """Single decision step forward pass."""
 
         next_hidden = self.encode_step(state_feat, hidden)
         bsz, k_max, _ = cand_feats.shape
@@ -115,14 +119,21 @@ class SharedRecurrentActorCritic(nn.Module):
         u_hidden: torch.Tensor,
         cand_embed: torch.Tensor,
         action_idx: torch.Tensor,
+        probe_target_feat: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Predict counterfactual observation value ``f(u_k, a)`` for chosen action(s)."""
+        """Predict counterfactual observation value ``f(u_k, a, target)`` for a designated probe."""
 
         if self.aux_head is None:
             raise RuntimeError("aux_head is not enabled on this network")
         gather_idx = action_idx.view(-1, 1, 1).expand(-1, 1, cand_embed.shape[-1])
         chosen_embed = cand_embed.gather(dim=1, index=gather_idx).squeeze(1)
-        joint = torch.cat([u_hidden, chosen_embed], dim=-1)
+        if probe_target_feat is None:
+            probe_target_feat = torch.zeros(
+                (u_hidden.shape[0], self.config.probe_target_dim),
+                dtype=u_hidden.dtype,
+                device=u_hidden.device,
+            )
+        joint = torch.cat([u_hidden, chosen_embed, probe_target_feat], dim=-1)
         return self.aux_head(joint).squeeze(-1)
 
     @torch.no_grad()
@@ -136,11 +147,7 @@ class SharedRecurrentActorCritic(nn.Module):
         deterministic: bool = False,
         uniform_sample: float | None = None,
     ) -> tuple[int, float, float, torch.Tensor, np.ndarray]:
-        """Select one legal candidate index from numpy arrays.
-
-        Supports deterministic argmax or inverse-CDF sampling with an externally
-        supplied paired ``uniform_sample in [0, 1)`` for counterfactual pairing.
-        """
+        """Select one legal candidate index from numpy arrays."""
 
         device = hidden.device
         s_t = torch.as_tensor(state_np, dtype=torch.float32, device=device).unsqueeze(0)
@@ -181,6 +188,7 @@ class SharedRecurrentActorCritic(nn.Module):
             candidate_dim=self.config.candidate_dim,
             hidden_dim=self.config.hidden_dim,
             candidate_embed_dim=self.config.candidate_embed_dim,
+            probe_target_dim=self.config.probe_target_dim,
             use_aux_head=False,
         )
         inf_net = SharedRecurrentActorCritic(inf_cfg)
