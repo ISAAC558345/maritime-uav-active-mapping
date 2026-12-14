@@ -1,10 +1,4 @@
-"""Bounded buoy motion around a known anchor.
-
-The latent displacement is a planar Ornstein–Uhlenbeck process. The reported
-offset is that latent vector after a radial compression, so it stays inside
-the configured radius. This is an interface-validation model, not a mooring
-or wave-current model.
-"""
+"""Bounded buoy motion around a known anchor with event-partition-invariant OU path."""
 
 from __future__ import annotations
 
@@ -13,8 +7,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from maritime_uav.physics.random import clone_generator, named_generator
-from maritime_uav.physics.wind import ou_transition
+from maritime_uav.core.errors import PhysicalStateError
+from maritime_uav.physics.wind import AbsoluteOUPath
 
 
 def compress_offset(
@@ -32,7 +26,7 @@ def compress_offset(
 
 @dataclass
 class BuoyTruth:
-    """True buoy identity, anchor, latent state, and continuous position."""
+    """True buoy identity, anchor, and absolute-time OU latent state."""
 
     buoy_id: str
     anchor_x_m: float
@@ -41,8 +35,9 @@ class BuoyTruth:
     radius_m: float
     sigma_m: float
     tau_s: float
+    time_s: float
     latent_m: np.ndarray
-    generator: np.random.Generator
+    path: AbsoluteOUPath
 
     @classmethod
     def create(
@@ -57,14 +52,19 @@ class BuoyTruth:
         tau_s: float,
         seed: int,
         initial_latent_m: tuple[float, float] | None = None,
+        grid_dt_s: float = 0.5,
     ) -> BuoyTruth:
-        generator = named_generator(seed, f"buoy.{buoy_id}")
-        if initial_latent_m is not None:
-            latent = np.array(initial_latent_m, dtype=float)
-        elif sigma_m == 0.0:
-            latent = np.zeros(2, dtype=float)
-        else:
-            latent = generator.normal(loc=0.0, scale=sigma_m, size=2)
+        init_arr = None if initial_latent_m is None else np.array(initial_latent_m, dtype=float)
+        path = AbsoluteOUPath.create(
+            seed=seed,
+            stream_name=f"buoy.{buoy_id}",
+            dim=2,
+            sigma=sigma_m,
+            tau_s=tau_s,
+            factor=None,
+            grid_dt_s=grid_dt_s,
+            initial_value=init_arr,
+        )
         return cls(
             buoy_id=buoy_id,
             anchor_x_m=anchor_x_m,
@@ -73,8 +73,9 @@ class BuoyTruth:
             radius_m=radius_m,
             sigma_m=sigma_m,
             tau_s=tau_s,
-            latent_m=latent,
-            generator=generator,
+            time_s=0.0,
+            latent_m=path.at_time(0.0),
+            path=path,
         )
 
     def clone(self) -> BuoyTruth:
@@ -86,8 +87,9 @@ class BuoyTruth:
             radius_m=self.radius_m,
             sigma_m=self.sigma_m,
             tau_s=self.tau_s,
+            time_s=self.time_s,
             latent_m=self.latent_m.copy(),
-            generator=clone_generator(self.generator),
+            path=self.path.clone(),
         )
 
     def offset_m(self) -> tuple[float, float]:
@@ -101,8 +103,13 @@ class BuoyTruth:
             self.antenna_height_m,
         )
 
+    def set_time(self, time_s: float) -> None:
+        self.time_s = float(time_s)
+        self.latent_m = self.path.at_time(self.time_s)
+
     def advance(self, dt_s: float) -> None:
-        if self.sigma_m == 0.0 or dt_s == 0.0:
+        if dt_s < -1e-12:
+            raise PhysicalStateError(f"dt_s cannot be negative: {dt_s}")
+        if dt_s <= 1e-12:
             return
-        epsilon = self.generator.normal(loc=0.0, scale=self.sigma_m, size=2)
-        self.latent_m = ou_transition(self.latent_m, dt_s, self.tau_s, self.sigma_m, epsilon)
+        self.set_time(self.time_s + dt_s)

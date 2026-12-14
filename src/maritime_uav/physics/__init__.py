@@ -30,6 +30,7 @@ from maritime_uav.physics.random import (
 )
 from maritime_uav.physics.timing import sense_substep_durations, substep_durations
 from maritime_uav.physics.wind import (
+    AbsoluteOUPath,
     WindField,
     covariance_factor,
     covariance_matrix,
@@ -47,6 +48,7 @@ from maritime_uav.physics.world import (
 )
 
 __all__ = [
+    "AbsoluteOUPath",
     "BOLTZMANN_J_PER_K",
     "BuoySnapshot",
     "BuoySpec",

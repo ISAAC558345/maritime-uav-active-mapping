@@ -25,6 +25,8 @@ class UAVSpec:
     fallback_point: Point2D
     battery_capacity_j: float = 1_200_000.0
     cache_capacity_packets: int = 4
+    fallback_action_kind: str = "service_collect"
+    fallback_buoy_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,8 +46,9 @@ class PacketSpec:
 class EventMissionConfig:
     """Complete parameterized configuration for continuous-waypoint event-driven missions.
 
-    All timing boundaries (release times, control delays, deadlines, horizon) are
-    explicit configuration parameters; no fixed 16 s / 17 s timestamps are hardcoded.
+    All timing boundaries (release times, command lead time, control delays,
+    deadlines, horizon) are explicit configuration parameters; no fixed 16 s or
+    17 s timestamps are hardcoded.
     """
 
     scenario_id: str
@@ -103,6 +106,9 @@ class EventMissionConfig:
     uav_to_shore: LinkClassParameters
     link_min_distance_m: float
     link_max_distance_m: float
+    # Explicit command lead time (t_lock = t_decision + command_lead_time_s)
+    # Allows positive downlink_command_delay_s <= command_lead_time_s to arrive on time.
+    command_lead_time_s: float = 0.0
     # Candidate screening parameters
     max_candidates: int = 12
     reserved_probe_slots: int = 2
@@ -131,6 +137,8 @@ class EventMissionConfig:
             raise ConfigError("ground_speed_mps and horizon_end_s must be positive")
         if self.uplink_summary_delay_s < 0.0 or self.downlink_command_delay_s < 0.0:
             raise ConfigError("control message delays must be non-negative")
+        if self.command_lead_time_s < 0.0:
+            raise ConfigError("command_lead_time_s must be non-negative")
         if not self.uavs or not self.buoys:
             raise ConfigError("scenario requires at least one UAV and one buoy")
         if self.max_candidates < 1:
@@ -206,6 +214,10 @@ def load_event_mission_config(path: str | Path) -> EventMissionConfig:
             fallback_point=Point2D(float(u["fallback_xy"][0]), float(u["fallback_xy"][1])),
             battery_capacity_j=float(u.get("battery_capacity_j", 1_200_000.0)),
             cache_capacity_packets=int(u.get("cache_capacity_packets", 4)),
+            fallback_action_kind=str(u.get("fallback_action_kind", "service_collect")),
+            fallback_buoy_id=(
+                None if u.get("fallback_buoy_id") is None else str(u["fallback_buoy_id"])
+            ),
         )
         for u in raw["uavs"]
     )
@@ -309,6 +321,7 @@ def load_event_mission_config(path: str | Path) -> EventMissionConfig:
         uav_to_shore=_link_params(radio["uav_to_shore"]),
         link_min_distance_m=float(radio["link_min_distance_m"]),
         link_max_distance_m=float(radio["link_max_distance_m"]),
+        command_lead_time_s=float(timing.get("command_lead_time_s", 0.0)),
         max_candidates=int(screening.get("max_candidates", 12)),
         reserved_probe_slots=int(screening.get("reserved_probe_slots", 2)),
         max_decisions=int(timing.get("max_decisions", 40)),

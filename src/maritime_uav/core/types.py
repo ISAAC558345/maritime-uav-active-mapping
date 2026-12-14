@@ -70,19 +70,27 @@ class MapLayerKind(Enum):
 class EventKind(Enum):
     """Deterministic event types processed by the event-driven mission clock."""
 
-    ORDER_RELEASE = "order_release"
+    LEG_COMPLETE = "leg_complete"
+    RADAR_SAMPLE = "radar_sample"
+    PACKET_UPLOAD_COMPLETE = "packet_upload_complete"
+    COLLECT_COMPLETE = "collect_complete"
+    PILOT_COMPLETE = "pilot_complete"
+    COMM_COMPLETE = "comm_complete"
     SUMMARY_ARRIVAL = "summary_arrival"
     COMMAND_ARRIVAL = "command_arrival"
-    LEG_COMPLETE = "leg_complete"
-    COMM_COMPLETE = "comm_complete"
+    ORDER_RELEASE = "order_release"
     MISSION_END = "mission_end"
 
 
 # Deterministic priority when multiple events share the exact same timestamp.
-# State completions and inbound messages apply BEFORE releasing new orders
-# and BEFORE invoking a decision at that exact timestamp.
+# Physical completions and exact-time packet settlements run BEFORE expiry,
+# inbound messages, new order releases, and mission end.
 EVENT_PRIORITY: dict[EventKind, int] = {
     EventKind.LEG_COMPLETE: 10,
+    EventKind.RADAR_SAMPLE: 12,
+    EventKind.PACKET_UPLOAD_COMPLETE: 15,
+    EventKind.COLLECT_COMPLETE: 16,
+    EventKind.PILOT_COMPLETE: 18,
     EventKind.COMM_COMPLETE: 20,
     EventKind.SUMMARY_ARRIVAL: 30,
     EventKind.COMMAND_ARRIVAL: 40,
@@ -158,6 +166,19 @@ class DemandCue:
 
 
 @dataclass(frozen=True, slots=True)
+class FallbackPlan:
+    """Complete onboard fallback plan (preloaded or last acknowledged command).
+
+    Never reads anything from an unarrived shore command.
+    """
+
+    action_kind: str  # "hold", "service_collect", "upload_shore"
+    target_point: Point2D
+    target_buoy_id: str | None = None
+    packet_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class UAVTelemetry:
     """Shore-visible telemetry for one UAV."""
 
@@ -170,6 +191,8 @@ class UAVTelemetry:
     locked_target: Point2D | None
     locked_action_kind: str
     committed_fallback: Point2D
+    locked_packet_id: str | None = None
+    fallback_plan: FallbackPlan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,21 +281,17 @@ class ObservationBatch:
 
 
 @dataclass(frozen=True, slots=True)
-class BeliefState:
-    """Shore probabilistic map posterior (wind, buoy offsets, link residuals)."""
+class ProbeSpec:
+    """Stable identifier and target metadata for one planned measurement inside a candidate."""
 
-    information_class: ClassVar[str] = "map_posterior"
-    step: int
-    wind: tuple[WindCellBelief, ...]
-    buoys: tuple[BuoyBelief, ...]
-    links: tuple[LinkBelief, ...]
-    seen_observation_ids: tuple[str, ...]
-    time_s: float | None = None
-    wind_covariance_east: tuple[float, ...] = ()
-    wind_covariance_north: tuple[float, ...] = ()
-    link_fields: tuple[LinkFieldBelief, ...] = ()
-    observation_fingerprints: tuple[str, ...] = ()
-    fusion_notes: tuple[str, ...] = ()
+    probe_id: str
+    origin_decision_index: int
+    observer_id: str
+    probe_buoy_id: str
+    service_point: Point2D
+    potential_user_uav_id: str | None
+    latest_useful_time_s: float | None
+    is_dedicated_probe: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +310,26 @@ class MeasurementSummaryRecord:
     potential_user_uav_id: str | None = None
     latest_useful_time_s: float | None = None
     is_dedicated_probe: bool = False
+    probe_id: str | None = None
+    origin_decision_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BeliefState:
+    """Shore probabilistic map posterior (wind, buoy offsets, link residuals)."""
+
+    information_class: ClassVar[str] = "map_posterior"
+    step: int
+    wind: tuple[WindCellBelief, ...]
+    buoys: tuple[BuoyBelief, ...]
+    links: tuple[LinkBelief, ...]
+    seen_observation_ids: tuple[str, ...]
+    time_s: float | None = None
+    wind_covariance_east: tuple[float, ...] = ()
+    wind_covariance_north: tuple[float, ...] = ()
+    link_fields: tuple[LinkFieldBelief, ...] = ()
+    observation_fingerprints: tuple[str, ...] = ()
+    fusion_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,15 +337,18 @@ class UAVLegAssignment:
     """One vehicle's continuous-waypoint assignment inside a joint candidate."""
 
     uav_id: str
-    action_kind: str  # "hold", "service_collect", "direct_with_probe", "dedicated_probe", "upload_shore"
+    action_kind: str  # "hold", "locked_continue", "service_collect", "direct_with_probe", "dedicated_probe", "upload_shore"
     target_point: Point2D
     target_buoy_id: str | None = None
     packet_id: str | None = None
+    upload_packet_ids: tuple[str, ...] = ()
     probe_buoy_id: str | None = None
     potential_user_uav_id: str | None = None
     latest_useful_time_s: float | None = None
     estimated_travel_s: float = 0.0
     extra_travel_s: float = 0.0
+    estimated_arrival_s: float = 0.0
+    probe_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +364,7 @@ class JointCandidate:
     min_deadline_margin_s: float
     uncertainty_reduction: float
     coarse_score: float
+    probe_specs: tuple[ProbeSpec, ...] = ()
     probe_message_key: str | None = None
     is_feasible: bool = True
 
@@ -347,8 +390,30 @@ class CommandRecord:
     sent_time_s: float
     arrival_times_s: tuple[tuple[str, float], ...]
     lock_times_s: tuple[tuple[str, float], ...]
+    departure_times_s: tuple[tuple[str, float], ...]
     applied_on_time: tuple[tuple[str, bool], ...]
     executed_sources: tuple[tuple[str, str], ...]
+    executed_targets: tuple[tuple[str, Point2D], ...] = ()
+    executed_action_kinds: tuple[tuple[str, str], ...] = ()
+    executed_packet_ids: tuple[tuple[str, str | None], ...] = ()
+    fallback_reasons: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PacketTransferEvent:
+    """Exact per-packet physical transfer settlement record (collect or shore upload)."""
+
+    event_kind: str  # "collect" or "upload"
+    packet_id: str
+    uav_id: str
+    buoy_id: str | None
+    start_time_s: float
+    complete_time_s: float
+    snr_db: float
+    in_range: bool
+    status: str  # "success", "channel_failure", "out_of_range", "energy_insufficient", "expired_before_start"
+    reward_delta: float = 0.0
+    delivered_bits_delta: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,4 +465,5 @@ class EventTransition:
     truncated: bool
     command_record: CommandRecord
     new_arrived_summaries: tuple[MeasurementSummaryRecord, ...]
+    new_transfer_events: tuple[PacketTransferEvent, ...]
     dt_s: float

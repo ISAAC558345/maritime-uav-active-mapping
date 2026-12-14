@@ -1,9 +1,8 @@
 """Continuous-coordinate physical world for event-driven multi-UAV missions.
 
-Exogenous fields (wind, buoys, link residuals) evolve on a fixed physical support
-grid independent of the shore map's storage grid size. Flight legs operate on
-continuous planar coordinates ``Point2D`` so changing the map cell size never
-changes the length, duration, or energy of the same physical flight path.
+Exogenous fields (wind, buoys, link residuals) evolve on event-partition-invariant
+absolute-time OU paths. Advancing a world by ``2.0 s`` or ``1.0 s + 1.0 s`` yields
+bit-identical physical state at ``t = 2.0 s``.
 """
 
 from __future__ import annotations
@@ -23,7 +22,6 @@ from maritime_uav.physics.links import (
     propagation,
 )
 from maritime_uav.physics.propulsion import RotorParameters, relative_airspeed, rotor_power_w
-from maritime_uav.physics.random import generator_token
 from maritime_uav.physics.timing import substep_durations
 from maritime_uav.physics.wind import WindField
 
@@ -70,7 +68,7 @@ class PhysicalSnapshot:
     wind_north_mps: tuple[float, ...]
     buoys: tuple[BuoySnapshot, ...]
     residuals: tuple[ResidualSnapshot, ...]
-    rng_tokens: tuple[tuple[str, tuple[int, int, int]], ...]
+    path_keys: tuple[tuple[str, int, float], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +85,7 @@ class FlightLegResult:
 
 @dataclass
 class ContinuousPhysicalWorld:
-    """Hidden continuous physical world supporting exact cloning and event-driven stepping."""
+    """Hidden continuous physical world supporting exact cloning and event-partition invariance."""
 
     time_s: float
     support_points_xy: tuple[tuple[float, float], ...]
@@ -124,20 +122,31 @@ class ContinuousPhysicalWorld:
             max_physics_dt_s=self.max_physics_dt_s,
         )
 
+    def set_time(self, target_time_s: float) -> None:
+        """Move all exogenous processes deterministically to absolute time ``target_time_s``."""
+
+        if not math.isfinite(target_time_s) or target_time_s < self.time_s - 1e-12:
+            raise PhysicalStateError(
+                f"target_time_s must be finite and >= current time ({self.time_s}), got {target_time_s}"
+            )
+        t = max(self.time_s, float(target_time_s))
+        if abs(t - self.time_s) <= 1e-12:
+            return
+        self.time_s = t
+        self.wind.set_time(t)
+        for buoy in self.buoys:
+            buoy.set_time(t)
+        for field in self.residuals:
+            field.set_time(t)
+
     def advance(self, dt_s: float) -> None:
-        """Advance all exogenous physical processes by ``dt_s`` using bounded substeps."""
+        """Advance all exogenous physical processes by ``dt_s`` on the absolute-time path."""
 
         if not math.isfinite(dt_s) or dt_s < -1e-12:
             raise PhysicalStateError(f"dt_s must be finite and non-negative, got {dt_s}")
         if dt_s <= 1e-12:
             return
-        for piece in substep_durations(dt_s, self.max_physics_dt_s):
-            self.wind.advance(piece)
-            for buoy in self.buoys:
-                buoy.advance(piece)
-            for field in self.residuals:
-                field.advance(piece)
-            self.time_s += piece
+        self.set_time(self.time_s + dt_s)
 
     def uav_xyz(self, point: Point2D) -> tuple[float, float, float]:
         return (point.x_m, point.y_m, self.altitude_m)
@@ -156,11 +165,13 @@ class ContinuousPhysicalWorld:
         start: Point2D,
         end: Point2D,
         duration_s: float,
+        *,
+        start_time_s: float | None = None,
     ) -> FlightLegResult:
         """Integrate steady rotor propulsion energy along a straight continuous leg.
 
-        Does NOT advance the world clock; callers advance the shared exogenous
-        world once for all vehicles in parallel across the decision interval.
+        Samples the absolute-time wind path at each substep midpoint without
+        mutating the world's clock.
         """
 
         if duration_s < 0.0 or not math.isfinite(duration_s):
@@ -177,6 +188,7 @@ class ContinuousPhysicalWorld:
                 propulsion_energy_j=0.0,
                 max_airspeed_mps=0.0,
             )
+        t0 = self.time_s if start_time_s is None else float(start_time_s)
         vg_east = dx / duration_s
         vg_north = dy / duration_s
         pieces = substep_durations(duration_s, self.max_physics_dt_s)
@@ -184,10 +196,11 @@ class ContinuousPhysicalWorld:
         max_va = 0.0
         elapsed = 0.0
         for piece in pieces:
-            mid_alpha = (elapsed + 0.5 * piece) / duration_s
+            mid_t = elapsed + 0.5 * piece
+            mid_alpha = mid_t / duration_s
             mx = start.x_m + mid_alpha * dx
             my = start.y_m + mid_alpha * dy
-            we, wn = self.wind.vector_at_xy(mx, my)
+            we, wn = self.wind.vector_at_xy(mx, my, time_s=t0 + mid_t)
             _, _, va = relative_airspeed(vg_east, vg_north, we, wn)
             max_va = max(max_va, va)
             total_j += rotor_power_w(va, self.rotor) * piece
@@ -265,9 +278,9 @@ class ContinuousPhysicalWorld:
         )
 
     def snapshot(self) -> PhysicalSnapshot:
-        tokens: list[tuple[str, tuple[int, int, int]]] = [
-            ("wind.east", generator_token(self.wind.east_generator)),
-            ("wind.north", generator_token(self.wind.north_generator)),
+        keys: list[tuple[str, int, float]] = [
+            ("wind.east", self.wind.east_path.seed, self.wind.time_s),
+            ("wind.north", self.wind.north_path.seed, self.wind.time_s),
         ]
         buoy_snaps: list[BuoySnapshot] = []
         for buoy in self.buoys:
@@ -284,7 +297,7 @@ class ContinuousPhysicalWorld:
                     tz,
                 )
             )
-            tokens.append((f"buoy.{buoy.buoy_id}", generator_token(buoy.generator)))
+            keys.append((f"buoy.{buoy.buoy_id}", buoy.path.seed, buoy.time_s))
         res_snaps: list[ResidualSnapshot] = []
         for field in self.residuals:
             res_snaps.append(
@@ -294,16 +307,14 @@ class ContinuousPhysicalWorld:
                     tuple(float(v) for v in field.values_db),
                 )
             )
-            tokens.append(
-                (f"residual.{field.key[0]}.{field.key[1]}", generator_token(field.generator))
-            )
+            keys.append((f"residual.{field.key[0]}.{field.key[1]}", field.path.seed, field.time_s))
         return PhysicalSnapshot(
             time_s=self.time_s,
             wind_east_mps=tuple(float(v) for v in self.wind.latent_east + self.wind.mean_east_mps),
             wind_north_mps=tuple(float(v) for v in self.wind.latent_north + self.wind.mean_north_mps),
             buoys=tuple(buoy_snaps),
             residuals=tuple(res_snaps),
-            rng_tokens=tuple(tokens),
+            path_keys=tuple(keys),
         )
 
     def _residual_at(self, direction: str, object_id: str, point: Point2D) -> float:
@@ -336,6 +347,7 @@ def build_continuous_world(
 ) -> ContinuousPhysicalWorld:
     """Instantiate a seeded continuous physical world on fixed physical support points."""
 
+    grid_dt = min(0.5, max(0.1, float(max_physics_dt_s)))
     wind = WindField.create(
         points_xy=support_points_xy,
         mean_east_mps=wind_mean_east_mps,
@@ -344,6 +356,7 @@ def build_continuous_world(
         length_m=wind_length_m,
         tau_s=wind_tau_s,
         seed=seed,
+        grid_dt_s=grid_dt,
     )
     buoys = tuple(
         BuoyTruth.create(
@@ -356,6 +369,7 @@ def build_continuous_world(
             tau_s=spec.tau_s,
             seed=seed,
             initial_latent_m=spec.initial_latent_m,
+            grid_dt_s=grid_dt,
         )
         for spec in buoy_specs
     )
@@ -370,6 +384,7 @@ def build_continuous_world(
                 length_m=buoy_link.residual_length_m,
                 tau_s=buoy_link.residual_tau_s,
                 seed=seed,
+                grid_dt_s=grid_dt,
             )
         )
     residuals.append(
@@ -381,6 +396,7 @@ def build_continuous_world(
             length_m=shore_link.residual_length_m,
             tau_s=shore_link.residual_tau_s,
             seed=seed,
+            grid_dt_s=grid_dt,
         )
     )
     return ContinuousPhysicalWorld(

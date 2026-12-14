@@ -1,9 +1,4 @@
-"""Directed free-space links and a slow residual field.
-
-Buoy-to-UAV and UAV-to-shore are separate directions. The UAV antenna is
-directional. Its boresight is supplied by the caller and is not taken from
-the hidden buoy position unless the caller does that itself.
-"""
+"""Directed free-space links and event-partition-invariant slow residual fields."""
 
 from __future__ import annotations
 
@@ -12,11 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from maritime_uav.core.types import GridCoord
 from maritime_uav.core.errors import PhysicalStateError
+from maritime_uav.core.types import GridCoord
 from maritime_uav.physics.constants import BOLTZMANN_J_PER_K, SPEED_OF_LIGHT_MPS
-from maritime_uav.physics.random import clone_generator, named_generator
-from maritime_uav.physics.wind import covariance_factor, covariance_matrix, ou_transition
+from maritime_uav.physics.wind import AbsoluteOUPath, covariance_factor, covariance_matrix
 
 
 def free_space_path_loss_db(distance_m: float, frequency_hz: float) -> float:
@@ -59,22 +53,8 @@ def angle_between_rad(
 ) -> float:
     """Angle at ``from_xyz`` between the directions toward two points."""
 
-    first = _delta(from_xyz, toward_a)
-    second = _delta(from_xyz, toward_b)
-    return _vector_angle(first, second)
-
-
-def _delta(
-    origin: tuple[float, float, float],
-    target: tuple[float, float, float],
-) -> tuple[float, float, float]:
-    return (target[0] - origin[0], target[1] - origin[1], target[2] - origin[2])
-
-
-def _vector_angle(
-    first: tuple[float, float, float],
-    second: tuple[float, float, float],
-) -> float:
+    first = (toward_a[0] - from_xyz[0], toward_a[1] - from_xyz[1], toward_a[2] - from_xyz[2])
+    second = (toward_b[0] - from_xyz[0], toward_b[1] - from_xyz[1], toward_b[2] - from_xyz[2])
     norm_first = math.sqrt(first[0] ** 2 + first[1] ** 2 + first[2] ** 2)
     norm_second = math.sqrt(second[0] ** 2 + second[1] ** 2 + second[2] ** 2)
     if norm_first == 0.0 or norm_second == 0.0:
@@ -82,8 +62,7 @@ def _vector_angle(
     cosine = (first[0] * second[0] + first[1] * second[1] + first[2] * second[2]) / (
         norm_first * norm_second
     )
-    cosine = min(1.0, max(-1.0, cosine))
-    return math.acos(cosine)
+    return math.acos(min(1.0, max(-1.0, cosine)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +129,7 @@ def propagation(
     min_distance_m: float,
     max_distance_m: float,
 ) -> LinkDiagnostic:
-    """Evaluate one link at a frozen geometry. This does not advance time."""
+    """Evaluate one link at a frozen geometry. Does not advance time."""
 
     distance = math.dist(tx_xyz, rx_xyz)
     if distance == 0.0:
@@ -209,27 +188,29 @@ def propagation(
 
 @dataclass
 class ResidualField:
-    """One slow residual, in dB, over physical support points for one remote object."""
+    """Event-partition-invariant slow residual field in dB over physical support points."""
 
     key: tuple[str, str]
     sigma_db: float
     tau_s: float
+    time_s: float
     values_db: np.ndarray
-    factor: np.ndarray | None
-    generator: np.random.Generator
+    path: AbsoluteOUPath
     points_xy: tuple[tuple[float, float], ...] = ()
     length_m: float = 250.0
+    additive_offset_db: float = 0.0
 
     def clone(self) -> ResidualField:
         return ResidualField(
             key=self.key,
             sigma_db=self.sigma_db,
             tau_s=self.tau_s,
+            time_s=self.time_s,
             values_db=self.values_db.copy(),
-            factor=None if self.factor is None else self.factor.copy(),
-            generator=clone_generator(self.generator),
+            path=self.path.clone(),
             points_xy=self.points_xy,
             length_m=self.length_m,
+            additive_offset_db=self.additive_offset_db,
         )
 
     def at(self, index: int) -> float:
@@ -251,15 +232,16 @@ class ResidualField:
         inv_sum = sum(1.0 / d2 for d2, _ in top)
         return float(sum(((1.0 / d2) / inv_sum) * float(self.values_db[idx]) for d2, idx in top))
 
+    def set_time(self, time_s: float) -> None:
+        self.time_s = float(time_s)
+        self.values_db = self.path.at_time(self.time_s) + self.additive_offset_db
+
     def advance(self, dt_s: float) -> None:
-        if self.sigma_db == 0.0 or dt_s == 0.0:
+        if dt_s < -1e-12:
+            raise PhysicalStateError(f"dt_s cannot be negative: {dt_s}")
+        if dt_s <= 1e-12:
             return
-        if self.factor is None:
-            raise PhysicalStateError("residual factor is missing")
-        epsilon = self.sigma_db * (self.factor @ self.generator.standard_normal(len(self.values_db)))
-        self.values_db = ou_transition(
-            self.values_db, dt_s, self.tau_s, self.sigma_db, epsilon
-        )
+        self.set_time(self.time_s + dt_s)
 
 
 def make_residual(
@@ -271,22 +253,28 @@ def make_residual(
     length_m: float,
     tau_s: float,
     seed: int,
+    grid_dt_s: float = 0.5,
 ) -> ResidualField:
-    generator = named_generator(seed, f"residual.{direction}.{object_id}")
     count = len(points_xy)
     factor = None
-    if sigma_db == 0.0:
-        values = np.zeros(count, dtype=float)
-    else:
+    if sigma_db > 0.0:
         factor = covariance_factor(covariance_matrix(points_xy, length_m))
-        values = sigma_db * (factor @ generator.standard_normal(count))
+    path = AbsoluteOUPath.create(
+        seed=seed,
+        stream_name=f"residual.{direction}.{object_id}",
+        dim=count,
+        sigma=sigma_db,
+        tau_s=tau_s,
+        factor=factor,
+        grid_dt_s=grid_dt_s,
+    )
     return ResidualField(
         key=(direction, object_id),
         sigma_db=sigma_db,
         tau_s=tau_s,
-        values_db=values,
-        factor=factor,
-        generator=generator,
+        time_s=0.0,
+        values_db=path.at_time(0.0),
+        path=path,
         points_xy=points_xy,
         length_m=length_m,
     )
