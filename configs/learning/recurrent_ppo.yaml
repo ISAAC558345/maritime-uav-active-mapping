@@ -1,0 +1,23 @@
+# Centralized recurrent PPO configuration (shared by standard PPO and auxiliary-head PPO).
+# Unfrozen hyperparameters are documented explicitly here; no large-scale training is started automatically.
+
+network:
+  hidden_dim: 64
+  candidate_embed_dim: 32
+  use_aux_head: false
+
+ppo:
+  gamma: 1.0                  # Undiscounted finite-horizon objective per Eq. (2)
+  gae_lambda: 0.95            # Standard GAE parameter for finite-horizon variance reduction
+  clip_epsilon: 0.2
+  value_loss_coef: 0.5
+  entropy_coef: 0.01
+  aux_loss_coef: 0.25         # Lambda in Eq. (6); set to 0.0 when use_aux_head is false
+  learning_rate: 0.001
+  max_grad_norm: 1.0
+  ppo_epochs: 2
+  chunk_length: 16            # Sequence chunk length preserving GRU hidden state across chunks & rounds
+
+counterfactual:
+  max_branches_per_episode: 2 # Bounded training-time counterfactual evaluations per episode
+  reward_scale: 100.0         # Scale Y = (G^1 - G^0) / reward_scale for numerically well-conditioned MSE
